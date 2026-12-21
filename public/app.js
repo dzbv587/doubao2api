@@ -303,6 +303,7 @@ function renderPage({ animate = false } = {}) {
       <button class="btn btn-sm" type="button" data-act="show-curl">${icon("terminal")}<span>调用示例</span></button>`,
     accounts: `
       <button class="btn btn-ghost btn-sm" type="button" data-act="refresh">${icon("refresh")}<span>重新检测</span></button>
+      <button class="btn btn-ghost btn-sm" type="button" data-act="import-client" title="读取本机已登录的豆包工作客户端 Cookie">${icon("users")}<span>从客户端读取</span></button>
       <button class="btn btn-primary btn-sm" type="button" data-act="add-account">${icon("scan")}<span>扫码绑定</span></button>`,
     keys: `
       <button class="btn btn-ghost btn-sm" type="button" data-act="show-curl">${icon("terminal")}<span>调用示例</span></button>
@@ -577,8 +578,11 @@ function pageAccounts() {
           <div class="empty">
             <div class="empty-icon">${icon("users")}</div>
             <div class="empty-title">还没有绑定豆包账号</div>
-            <div>使用豆包 App 扫码登录，凭证仅保存在本地</div>
-            <button class="btn btn-primary btn-sm" type="button" data-act="add-account" style="margin-top:14px">${icon("scan")}扫码绑定</button>
+            <div>使用豆包 App 扫码登录，或从本机豆包工作客户端读取登录态，凭证仅保存在本地</div>
+            <div class="row" style="justify-content:center;gap:8px;margin-top:14px">
+              <button class="btn btn-primary btn-sm" type="button" data-act="add-account">${icon("scan")}扫码绑定</button>
+              <button class="btn btn-sm" type="button" data-act="import-client">${icon("users")}从客户端读取</button>
+            </div>
           </div>
         </div>`
   }`;
@@ -838,6 +842,9 @@ async function onContentClick(e) {
     case "add-account":
       openAddAccountModal();
       break;
+    case "import-client":
+      await doImportClient(t);
+      break;
     case "set-strategy":
       await doSetStrategy(t.dataset.strategy);
       break;
@@ -939,6 +946,28 @@ async function doRefreshCredits(id, btn) {
   } catch (e) {
     await refreshData({ manual: false });
     toast(`刷新积分失败：${e.message}`, "err");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function doImportClient(btn) {
+  if (btn) btn.disabled = true;
+  try {
+    toast("正在读取本机豆包工作客户端登录态…");
+    const r = await API.importClient({});
+    await refreshData({ manual: true });
+    toast(`已从客户端读取账号：${r.account?.name || "成功"}（${r.cookieCount || 0} 个 Cookie）`);
+    // 导入后顺便探测一次真实积分
+    if (r.account?.id) {
+      try {
+        const c = await API.refreshCredits(r.account.id);
+        await refreshData({ manual: true });
+        toast(`积分已刷新：${c.credits ?? "未知"}${c.note ? `（${c.note}）` : ""}`);
+      } catch {}
+    }
+  } catch (e) {
+    toast(`读取客户端失败：${e.message}`, "err");
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -1086,10 +1115,20 @@ function openAddAccountModal() {
             closeModal();
             await refreshData({ manual: true });
             toast("豆包账号已绑定");
+          } else if (d.status === "confirmed_no_cookie") {
+            stop();
+            setStatus(d.message || "扫码已确认，但没拿到登录态，请重试", "err");
+            retryBox.style.display = "block";
+          } else if (d.status === "error") {
+            stop();
+            setStatus(d.message || "扫码状态查询失败，请重试", "err");
+            retryBox.style.display = "block";
           } else if (d.status === "expired" || d.status === "canceled") {
             stop();
             setStatus(d.status === "canceled" ? "已取消扫码" : "二维码已过期", "err");
             retryBox.style.display = "block";
+          } else if (d.status && d.status !== "new" && d.status !== "unknown") {
+            setStatus(`扫码状态：${d.status}${d.message ? "（" + d.message + "）" : ""}`, "err");
           }
         } catch {}
       }, 2000);

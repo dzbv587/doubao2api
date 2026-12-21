@@ -46,6 +46,7 @@ export const API = {
   /* 豆包账号 */
   newQr: () => request("/api/admin/qr", { method: "POST" }),
   pollQr: (token) => request(`/api/admin/qr/${encodeURIComponent(token)}`),
+  importClient: (payload = {}) => request("/api/admin/accounts/import-client", { method: "POST", body: payload }),
   accounts: () => request("/api/admin/accounts"),
   setStrategy: (strategy) => request("/api/admin/accounts/strategy", { method: "PUT", body: { strategy } }),
   activate: (id) => request(`/api/admin/accounts/${id}/activate`, { method: "POST" }),

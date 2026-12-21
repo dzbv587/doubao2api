@@ -176,26 +176,42 @@ export async function checkAuth(accountOrCookies) {
 }
 
 /**
- * 探测指定账号的真实豆包积分余额及待领取任务数。
+ * 探测指定账号的真实豆包工作额度余额。
+ * 参考 magpie-doubao-work-auth：使用订阅额度汇总接口，返回 quota_remaining_amount。
  * 成功时同步写回账号存储；若遇到 auth 错误，自动将账号标记为 invalid。
  */
 export async function fetchAccountCredits(account) {
   const acc = account || requireAccount();
+  const parseAmount = (v) => {
+    if (v === null || v === undefined || v === "") return NaN;
+    if (typeof v === "number") return v;
+    return Number(String(v).replace(/[,\s]/g, ""));
+  };
   try {
-    const json = await upstreamJson("/commerce/benefit_supply/credit/get_credit_num_optional_tasks", {
+    const json = await upstreamJson("/alice/commerce/sale/subscription/quota/summary/", {
       account: acc,
-      body: { need_tasks: true },
+      body: { product_line: "membership" },
       timeoutMs: 15000,
     });
-    const rawNum = json?.data?.credit_info?.total_credit_num;
-    const credits = rawNum !== undefined && rawNum !== null && Number.isFinite(Number(rawNum)) ? Math.floor(Number(rawNum)) : null;
-    const tasks = Array.isArray(json?.data?.optional_tasks) ? json.data.optional_tasks : [];
-    const pendingTasks = tasks.filter((t) => String(t?.button_status) === "1").length;
-    const note = pendingTasks > 0 ? `${pendingTasks} 个待领任务` : "";
+    const data = json?.data || {};
+    const rawNum = data.quota_remaining_amount ?? data.quota_balance_overview?.total_remaining_amount;
+    const parsedRemain = parseAmount(rawNum);
+    const credits = Number.isFinite(parsedRemain) ? Math.floor(parsedRemain) : null;
+    const usage = Array.isArray(data.quota_blance_usage) ? data.quota_blance_usage : [];
+    const parts = usage
+      .map((g) => {
+        const total = parseAmount(g?.total_amount);
+        const used = parseAmount(g?.used_amount);
+        if (!Number.isFinite(total)) return "";
+        const remain = Number.isFinite(used) ? Math.max(0, total - used) : total;
+        return `${g?.title || "额度"}剩余 ${Math.floor(remain)}/${Math.floor(total)}`;
+      })
+      .filter(Boolean);
+    const note = parts.join("；");
     if (acc.id) {
       setAccountCredits(acc.id, credits, note);
     }
-    return { credits, pendingTasks, note };
+    return { credits, pendingTasks: 0, note };
   } catch (e) {
     if (acc.id && e instanceof UpstreamError && e.kind === "auth") {
       markAccountFailure(acc.id, e);

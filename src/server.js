@@ -32,6 +32,7 @@ import {
 } from "./store/accounts.js";
 import { listUsers, createUser, deleteUser, setPassword, setRole, findById, countAdmins } from "./store/users.js";
 import { createQrSession, pollQrSession, fetchUserInfo } from "./auth/qrlogin.js";
+import { importWorkClient } from "./auth/workclient.js";
 import {
   login as doLogin,
   logout as doLogout,
@@ -114,7 +115,10 @@ function serveStatic(res, relPath) {
       res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
       return res.end("404");
     }
-    res.writeHead(200, { "Content-Type": MIME[path.extname(full)] || "application/octet-stream" });
+    res.writeHead(200, {
+      "Content-Type": MIME[path.extname(full)] || "application/octet-stream",
+      "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    });
     res.end(buf);
   });
 }
@@ -406,6 +410,32 @@ async function handleAdmin(req, res, path) {
       const strategy = setStrategy(body.strategy);
       log.info(`用户 ${me.username} 切换账号调度策略：${strategy}`);
       return sendJson(res, 200, { ok: true, strategy });
+    } catch (e) {
+      return sendJson(res, 400, { error: e.message });
+    }
+  }
+
+  /* ---- 从本机豆包工作客户端读取 Cookie 并导入 ---- */
+  if (path === "/api/admin/accounts/import-client" && req.method === "POST") {
+    try {
+      const body = await readBody(req).catch(() => ({}));
+      const r = await importWorkClient({
+        userDataDir: body.userDataDir || undefined,
+        profile: body.profile || "auto",
+      });
+      const acc = upsertAccount({
+        name: `${r.userInfo.name}（豆包工作客户端）`,
+        cookies: r.cookies,
+        identity: r.identity,
+        userInfo: r.userInfo,
+      });
+      log.info(`用户 ${me.username} 从豆包工作客户端导入账号：${acc.name}（profile=${r.profile}，cookies=${r.cookies.length}）`);
+      return sendJson(res, 200, {
+        ok: true,
+        account: { ...acc, cookies: undefined },
+        profile: r.profile,
+        cookieCount: r.cookies.length,
+      });
     } catch (e) {
       return sendJson(res, 400, { error: e.message });
     }

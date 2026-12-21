@@ -12,6 +12,7 @@ import { checkAuth, fetchAccountCredits } from "../src/upstream/client.js";
 import { listAccounts, getActiveAccount, getStrategy, getCreditsSummary, upsertAccount } from "../src/store/accounts.js";
 import { listKeys, createKey } from "../src/store/apikeys.js";
 import { listUsers } from "../src/store/users.js";
+import { importWorkClient } from "../src/auth/workclient.js";
 
 const CDP_PORT = Number(process.env.DOB_CDP_PORT || 9222);
 
@@ -171,11 +172,27 @@ async function cmdKey() {
   console.log(k.key);
 }
 
+async function cmdImportClient() {
+  ensureDataDir();
+  const userDataDir = process.argv[3] || undefined;
+  const profile = process.argv[4] || "auto";
+  const r = await importWorkClient({ userDataDir, profile });
+  const acc = upsertAccount({
+    name: `${r.userInfo.name}（豆包工作客户端）`,
+    cookies: r.cookies,
+    identity: r.identity,
+    userInfo: r.userInfo,
+  });
+  console.log(`已从豆包工作客户端导入账号：${acc.name}`);
+  console.log(`  profile=${r.profile}  uid=${r.userInfo.uid}  cookies=${r.cookies.length}`);
+  console.log(`  deviceId=${r.identity.deviceId}  webId=${r.identity.webId}`);
+}
+
 const cmd = process.argv[2];
-const commands = { login: cmdLogin, doctor: cmdDoctor, models: cmdModels, key: cmdKey };
+const commands = { login: cmdLogin, "import-client": cmdImportClient, doctor: cmdDoctor, models: cmdModels, key: cmdKey };
 
 if (!cmd || !commands[cmd]) {
-  console.log("用法: node cli/dob.js <doctor|models|login|key>");
+  console.log("用法: node cli/dob.js <doctor|models|login|import-client|key>");
   process.exit(cmd ? 1 : 0);
 }
 

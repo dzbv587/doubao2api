@@ -124,10 +124,16 @@ test("parseSSE: 忽略空 data", async () => {
 // ---------- 参数 ----------
 
 test("buildQuery: 带上设备信息，去掉空值", () => {
-  const q = buildQuery({ deviceId: "123", webId: "456", webTabId: "789" }, { msToken: "tok" });
+  const q = buildQuery(
+    { deviceId: "123", webId: "456", webTabId: "789", fingerprint: "verify_abc", ttwid: "tw123" },
+    { msToken: "tok" },
+  );
+  assert.match(q, /aid=497858/);
   assert.match(q, /device_id=123/);
-  assert.match(q, /fp=verify_123/);
+  assert.match(q, /fp=verify_abc/);
+  assert.match(q, /ttwid=tw123/);
   assert.match(q, /web_id=456/);
+  assert.match(q, /tea_uuid=123/);
   assert.match(q, /msToken=tok/);
   assert.doesNotMatch(q, /undefined/);
   assert.doesNotMatch(q, /null/);
