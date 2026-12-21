@@ -63,9 +63,16 @@ export function messagesToPrompt(messages, { toolsPrompt = "" } = {}) {
     throw new Error("messages 不能为空");
   }
 
+  // 豆包工作模式模型会把客户端 system prompt 里的 <rules>（如 pi 的
+  // “Use read / Use bash / Use edit...”）当成内置工具指令，导致不输出
+  // <tool_call>，而是编造“Function(read) not found”之类的失败结果。
+  // 启用外部工具协议时必须移除这段，保留 <tools> 目录段与正常对话规则。
+  const sanitizeSystem = (text) =>
+    toolsPrompt ? String(text).replace(/<rules>[\s\S]*?<\/rules>/gi, "") : String(text);
+
   const systemParts = messages
     .filter((m) => m.role === "system" || m.role === "developer")
-    .map((m) => contentToText(m.content))
+    .map((m) => sanitizeSystem(contentToText(m.content)))
     .filter(Boolean);
   if (toolsPrompt) systemParts.push(toolsPrompt);
   const system = systemParts.join("\n\n");

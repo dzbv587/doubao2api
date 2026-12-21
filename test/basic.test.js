@@ -47,6 +47,24 @@ test("messagesToPrompt: 只有 system 抛错", () => {
   assert.throws(() => messagesToPrompt([{ role: "system", content: "x" }]), /没有用户消息/);
 });
 
+test("messagesToPrompt: 启用外部工具时移除 system 里的 <rules> 段", () => {
+  const p = messagesToPrompt(
+    [
+      {
+        role: "system",
+        content: "前言\n<tools>- read: Read file contents</tools>\n<rules>Use read to examine files.\nBe concise.</rules>\n尾注",
+      },
+      { role: "user", content: "hi" },
+    ],
+    { toolsPrompt: "[外部工具调用协议]" },
+  );
+  assert.ok(p.includes("<tools>"));
+  assert.ok(!p.includes("<rules>"));
+  assert.ok(!p.includes("Use read to examine files"));
+  assert.ok(p.includes("[外部工具调用协议]"));
+  assert.ok(p.endsWith("hi"));
+});
+
 test("resolveReasoningEffort: 字符串与数字", () => {
   assert.equal(resolveReasoningEffort({ reasoning_effort: "low" }), 3);
   assert.equal(resolveReasoningEffort({ reasoning_effort: "high" }), 7);
