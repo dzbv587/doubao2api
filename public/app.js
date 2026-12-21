@@ -497,7 +497,7 @@ function pageAccounts() {
       <div class="strategy-title">
         <span>调度策略</span>
         <span class="badge tnum">${summary.okCount}/${accounts.length} 可用</span>
-        ${summary.knownCount > 0 ? `<span class="badge badge-brand tnum">${icon("coins")}总积分 ${fmtNum(summary.total)}</span>` : ""}
+        ${summary.knownCount > 0 ? `<span class="badge badge-brand tnum">${icon("coins")}总积分 ${Number(summary.total).toLocaleString("zh-CN")}</span>` : ""}
       </div>
       <div class="strategy-desc">${escapeHtml(sInfo.desc)}</div>
     </div>
@@ -518,8 +518,16 @@ function pageAccounts() {
             const isActive = a.id === activeId;
             const st = statusMeta(a.status);
             const hasCredits = typeof a.credits === "number";
-            const creditsLabel = hasCredits ? fmtNum(a.credits) : "未探测";
-            const creditsSub = a.creditsNote ? ` · ${a.creditsNote}` : "";
+            const creditsLabel = hasCredits ? Number(a.credits).toLocaleString("zh-CN") : "未探测";
+            const creditsBreakdown = String(a.creditsNote || "")
+              .split(/[；;]/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+              .map((s) => {
+                const m = s.match(/^(.+?)剩余\s*([\d,]+)\s*\/\s*([\d,]+)$/);
+                if (!m) return { raw: s };
+                return { label: m[1].trim(), remain: m[2], total: m[3] };
+              });
             return `
             <div class="acc-card ${strategy === "manual" && isActive ? "active" : ""}">
               <div class="acc-top">
@@ -537,7 +545,7 @@ function pageAccounts() {
               <div class="acc-kv">
                 <div class="acc-kv-item">
                   <span>积分余额</span>
-                  <b class="tnum" title="${hasCredits ? a.credits : "未探测"}${escapeHtml(creditsSub)}">${escapeHtml(creditsLabel)}${escapeHtml(creditsSub)}</b>
+                  <b class="tnum acc-credits-value" title="${escapeHtml(hasCredits ? creditsLabel : "未探测")}">${escapeHtml(creditsLabel)}</b>
                 </div>
                 <div class="acc-kv-item">
                   <span>调用 / 失败</span>
@@ -552,6 +560,23 @@ function pageAccounts() {
                   <b>${fmtTime(a.creditsUpdatedAt || a.updatedAt)}</b>
                 </div>
               </div>
+
+              ${
+                creditsBreakdown.length
+                  ? `<div class="credits-breakdown">
+                      ${creditsBreakdown
+                        .map((item) =>
+                          item.raw !== undefined
+                            ? `<span class="credits-chip">${escapeHtml(item.raw)}</span>`
+                            : `<span class="credits-chip">
+                                 <span class="credits-chip-name">${escapeHtml(item.label)}</span>
+                                 <span class="credits-chip-val tnum">${escapeHtml(item.remain)}<i>/</i>${escapeHtml(item.total)}</span>
+                               </span>`,
+                        )
+                        .join("")}
+                    </div>`
+                  : ""
+              }
 
               ${a.lastError && a.status !== "ok" ? `<div class="acc-error-line">${escapeHtml(a.lastError)}</div>` : ""}
 

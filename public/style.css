@@ -1133,6 +1133,45 @@ a:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.acc-kv-item b.acc-credits-value {
+  font-size: 18px;
+  line-height: 1.25;
+  font-weight: 650;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+.credits-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: -6px;
+}
+.credits-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.credits-chip-name {
+  color: var(--text-muted);
+}
+.credits-chip-val {
+  color: var(--text);
+  font-weight: 500;
+}
+.credits-chip-val i {
+  font-style: normal;
+  color: var(--text-muted);
+  margin: 0 1px;
+}
 .acc-actions {
   display: flex;
   align-items: center;
