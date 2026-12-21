@@ -182,6 +182,7 @@ export async function checkAuth(accountOrCookies) {
  */
 export async function fetchAccountCredits(account) {
   const acc = account || requireAccount();
+  if (acc.enabled === false) throw new Error("账号已禁用，不能探测积分");
   const parseAmount = (v) => {
     if (v === null || v === undefined || v === "") return NaN;
     if (typeof v === "number") return v;

@@ -19,6 +19,7 @@ async function keepAliveTick() {
   const accounts = listAccounts();
   if (!accounts.length) return;
   for (const a of accounts) {
+    if (a.enabled === false) continue;
     const full = getAccount(a.id);
     if (!full) continue;
     const r = await checkAuth(full);
@@ -56,8 +57,12 @@ server.listen(config.port, config.host, async () => {
     log.warn("还没有绑定豆包账号，登录后到「账号」页扫码");
   } else {
     const active = getActiveAccount();
-    const auth = await checkAuth();
-    log.info(`豆包账号: ${active?.name || "?"}  ${auth.ok ? "登录态有效" : "登录态失效：" + auth.reason}`);
+    if (!active) {
+      log.warn("没有启用的豆包账号（账号均已禁用）");
+    } else {
+      const auth = await checkAuth(active);
+      log.info(`豆包账号: ${active.name || "?"}  ${auth.ok ? "登录态有效" : "登录态失效：" + auth.reason}`);
+    }
   }
 
   if (!listKeys().length) {

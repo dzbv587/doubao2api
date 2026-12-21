@@ -53,6 +53,7 @@ export const API = {
   refreshCredits: (id) => request(`/api/admin/accounts/${id}/refresh-credits`, { method: "POST" }),
   setCredits: (id, credits, note) => request(`/api/admin/accounts/${id}/credits`, { method: "PATCH", body: { credits, note } }),
   restoreAccount: (id) => request(`/api/admin/accounts/${id}/restore`, { method: "POST" }),
+  setAccountEnabled: (id, enabled) => request(`/api/admin/accounts/${id}`, { method: "PATCH", body: { enabled } }),
   removeAccount: (id) => request(`/api/admin/accounts/${id}`, { method: "DELETE" }),
 
   /* API Key */

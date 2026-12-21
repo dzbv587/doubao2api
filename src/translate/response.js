@@ -120,6 +120,8 @@ export function makeModelList(models) {
       owned_by: m.key.startsWith("person-") ? "third-party" : "doubao",
       // 非标准字段，方便客户端展示
       name: m.name,
+      ...(m.contextProfiles ? { context_profiles: m.contextProfiles } : {}),
+      ...(m.memoryProfileKey ? { default_context_profile: m.memoryProfileKey } : {}),
     })),
   };
 }

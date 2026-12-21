@@ -29,6 +29,7 @@ import {
   restoreAccount,
   removeAccount,
   upsertAccount,
+  setAccountEnabled,
 } from "./store/accounts.js";
 import { listUsers, createUser, deleteUser, setPassword, setRole, findById, countAdmins } from "./store/users.js";
 import { createQrSession, pollQrSession, fetchUserInfo } from "./auth/qrlogin.js";
@@ -275,7 +276,9 @@ async function handleAdmin(req, res, path) {
   if (path === "/api/admin/overview" && req.method === "GET") {
     const accounts = listAccounts();
     const active = getActiveAccount();
-    const auth = active ? await checkAuth(active).catch((e) => ({ ok: false, reason: e.message })) : { ok: false, reason: "无账号" };
+    const auth = active
+      ? await checkAuth(active).catch((e) => ({ ok: false, reason: e.message }))
+      : { ok: false, reason: accounts.length ? "没有启用的账号" : "无账号" };
     return sendJson(res, 200, {
       me: { id: me.id, username: me.username, role: me.role },
       accounts,
@@ -451,13 +454,25 @@ async function handleAdmin(req, res, path) {
         setActiveAccount(id);
         return sendJson(res, 200, { ok: true });
       } catch (e) {
-        return sendJson(res, 404, { error: e.message });
+        return sendJson(res, String(e.message).includes("禁用") ? 400 : 404, { error: e.message });
+      }
+    }
+
+    if (req.method === "PATCH" && !sub) {
+      const body = await readBody(req).catch(() => ({}));
+      try {
+        const updated = setAccountEnabled(id, Boolean(body.enabled));
+        log.info(`用户 ${me.username} ${updated.enabled ? "启用" : "禁用"}账号：${updated.name}`);
+        return sendJson(res, 200, { ok: true, account: { ...updated, cookies: undefined } });
+      } catch (e) {
+        return sendJson(res, e.message === "账号不存在" ? 404 : 400, { error: e.message });
       }
     }
 
     if (req.method === "POST" && sub === "refresh-credits") {
       const acc = getAccount(id);
       if (!acc) return sendJson(res, 404, { error: "账号不存在" });
+      if (acc.enabled === false) return sendJson(res, 400, { error: "账号已禁用，不能探测积分" });
       try {
         const info = await fetchAccountCredits(acc);
         const latest = listAccounts().find((a) => a.id === id) || null;

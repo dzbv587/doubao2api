@@ -134,6 +134,7 @@ export function buildCompletionBody({
   modeId,
   conversationMode,
   modelExtraParams,
+  memoryProfileKey,
   conversationId = "",
 }) {
   const localMessageId = randomUUID();
@@ -229,6 +230,7 @@ export function buildCompletionBody({
         model_item_key: modelKey,
         model_extra_params: extraParams,
         reasoning_effort: reasoningEffort,
+        ...(memoryProfileKey ? { memory_profile_key: memoryProfileKey } : {}),
       },
       aggregate_params: {
         mention_skill_list: "[]",
@@ -489,6 +491,7 @@ export async function* streamCompletion({
   modeId,
   conversationMode,
   modelExtraParams,
+  memoryProfileKey,
   conversationId = "",
   keepConversation = false,
   account,
@@ -513,6 +516,7 @@ export async function* streamCompletion({
         modeId,
         conversationMode,
         modelExtraParams,
+        memoryProfileKey,
         conversationId,
       });
 

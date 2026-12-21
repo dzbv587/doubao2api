@@ -55,6 +55,7 @@ export async function handleResponses(
       defaultEffort: config.defaultReasoningEffort,
       tools: payload.tools,
       toolChoice: payload.tool_choice,
+      memoryProfileKey: payload.memory_profile_key ?? payload.context_length,
     });
   } catch (e) {
     return { error: errResp(e.message) };

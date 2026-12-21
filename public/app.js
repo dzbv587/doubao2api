@@ -476,7 +476,14 @@ function pageAccounts() {
   const activeId = state.data?.activeId;
   const auth = state.data?.auth || {};
   const strategy = state.data?.strategy || "credits";
-  const summary = state.data?.creditsSummary || { total: 0, knownCount: 0, okCount: 0, totalCount: accounts.length };
+  const summary = state.data?.creditsSummary || {
+    total: 0,
+    knownCount: 0,
+    okCount: 0,
+    disabledCount: 0,
+    enabledCount: accounts.length,
+    totalCount: accounts.length,
+  };
   const sInfo = STRATEGY_INFO[strategy] || STRATEGY_INFO.credits;
 
   const statusMeta = (st) => {
@@ -496,7 +503,8 @@ function pageAccounts() {
     <div class="strategy-meta">
       <div class="strategy-title">
         <span>调度策略</span>
-        <span class="badge tnum">${summary.okCount}/${accounts.length} 可用</span>
+        <span class="badge tnum">${summary.okCount}/${summary.enabledCount ?? accounts.length} 可用</span>
+        ${summary.disabledCount > 0 ? `<span class="badge">${summary.disabledCount} 已禁用</span>` : ""}
         ${summary.knownCount > 0 ? `<span class="badge badge-brand tnum">${icon("coins")}总积分 ${Number(summary.total).toLocaleString("zh-CN")}</span>` : ""}
       </div>
       <div class="strategy-desc">${escapeHtml(sInfo.desc)}</div>
@@ -516,6 +524,7 @@ function pageAccounts() {
       ? `<div class="acc-grid">${accounts
           .map((a) => {
             const isActive = a.id === activeId;
+            const isEnabled = a.enabled !== false;
             const st = statusMeta(a.status);
             const hasCredits = typeof a.credits === "number";
             const creditsLabel = hasCredits ? Number(a.credits).toLocaleString("zh-CN") : "未探测";
@@ -529,7 +538,7 @@ function pageAccounts() {
                 return { label: m[1].trim(), remain: m[2], total: m[3] };
               });
             return `
-            <div class="acc-card ${strategy === "manual" && isActive ? "active" : ""}">
+            <div class="acc-card ${strategy === "manual" && isActive ? "active" : ""} ${!isEnabled ? "is-disabled" : ""}">
               <div class="acc-top">
                 <div class="avatar">${avatarInitial(a.name || a.userInfo?.name)}</div>
                 <div style="flex:1;min-width:0">
@@ -538,7 +547,7 @@ function pageAccounts() {
                 </div>
                 <div class="row" style="gap:4px">
                   ${strategy === "manual" && isActive ? '<span class="badge badge-brand">使用中</span>' : ""}
-                  <span class="badge ${st.badge}">${st.label}</span>
+                  ${!isEnabled ? '<span class="badge badge-dark">已禁用</span>' : `<span class="badge ${st.badge}">${st.label}</span>`}
                 </div>
               </div>
 
@@ -581,18 +590,23 @@ function pageAccounts() {
               ${a.lastError && a.status !== "ok" ? `<div class="acc-error-line">${escapeHtml(a.lastError)}</div>` : ""}
 
               <div class="acc-actions">
-                <button class="btn btn-sm btn-ghost" type="button" data-act="refresh-credits" data-id="${a.id}" title="从豆包实时拉取积分">${icon("refresh")}刷新积分</button>
+                ${
+                  isEnabled
+                    ? `<button class="btn btn-sm btn-ghost" type="button" data-act="refresh-credits" data-id="${a.id}" title="从豆包实时拉取积分">${icon("refresh")}刷新积分</button>`
+                    : ""
+                }
                 <button class="btn btn-sm btn-ghost" type="button" data-act="edit-credits" data-id="${a.id}" title="手动设置积分">${icon("edit")}编辑</button>
                 ${
-                  a.status !== "ok"
+                  isEnabled && a.status !== "ok"
                     ? `<button class="btn btn-sm" type="button" data-act="restore-account" data-id="${a.id}">恢复</button>`
                     : ""
                 }
                 ${
-                  strategy === "manual" && !isActive
+                  strategy === "manual" && isEnabled && !isActive
                     ? `<button class="btn btn-sm" type="button" data-act="activate" data-id="${a.id}">设为当前</button>`
                     : ""
                 }
+                <button class="btn btn-sm ${isEnabled ? "btn-ghost" : ""}" type="button" data-act="toggle-account" data-id="${a.id}" data-enabled="${isEnabled ? "0" : "1"}" title="${isEnabled ? "禁用后不参与调度、保活与积分探测" : "启用后参与调度"}">${icon("power")}${isEnabled ? "禁用" : "启用"}</button>
                 <div class="spacer"></div>
                 <button class="icon-btn btn-danger-ghost" type="button" data-act="del-account" data-id="${a.id}" title="删除账号">${icon("trash")}</button>
               </div>
@@ -885,6 +899,9 @@ async function onContentClick(e) {
     case "restore-account":
       await doRestoreAccount(t.dataset.id);
       break;
+    case "toggle-account":
+      await doToggleAccount(t.dataset.id, t.dataset.enabled === "1");
+      break;
     case "del-account":
       await doDeleteAccount(t.dataset.id);
       break;
@@ -1041,6 +1058,17 @@ async function doRestoreAccount(id) {
     await API.restoreAccount(id);
     await refreshData({ manual: true });
     toast("账号已恢复为正常状态");
+  } catch (e) {
+    toast(e.message, "err");
+  }
+}
+
+async function doToggleAccount(id, enabled) {
+  const acc = state.data?.accounts?.find((a) => a.id === id);
+  try {
+    await API.setAccountEnabled(id, enabled);
+    await refreshData({ manual: true });
+    toast(`${enabled ? "已启用" : "已禁用"}账号：${acc?.name || id}`);
   } catch (e) {
     toast(e.message, "err");
   }

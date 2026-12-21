@@ -21,6 +21,9 @@ const {
   setAccountCredits,
   restoreAccount,
   getCreditsSummary,
+  getActiveAccount,
+  setActiveAccount,
+  setAccountEnabled,
 } = await import("../src/store/accounts.js");
 const { UpstreamError, classifyUpstreamError } = await import("../src/upstream/client.js");
 const {
@@ -278,6 +281,67 @@ test("accounts.js: 兼容旧版 accounts.json 字段缺失并正确按 credits /
   setAccountCredits("a2", 200);
   assert.equal(getAccount("a2").status, "ok");
   assert.equal(getAccount("a2").credits, 200);
+});
+
+test("accounts.js: 禁用账号不参与候选/汇总/当前账号，重新启用后可恢复使用", () => {
+  resetAccountsFile({
+    activeId: "b1",
+    accounts: [
+      { id: "b1", name: "账号1", cookies: SAMPLE_COOKIES, identity: SAMPLE_IDENTITY, createdAt: 100, status: "ok", credits: 500 },
+      { id: "b2", name: "账号2", cookies: SAMPLE_COOKIES, identity: SAMPLE_IDENTITY, createdAt: 200, status: "ok", credits: 400 },
+      { id: "b3", name: "账号3", cookies: SAMPLE_COOKIES, identity: SAMPLE_IDENTITY, createdAt: 300, status: "ok", credits: 300 },
+    ],
+  });
+  setStrategy("credits");
+  assert.deepEqual(
+    getCandidateAccounts().map((a) => a.id),
+    ["b1", "b2", "b3"],
+  );
+  assert.equal(getAccount("b1").enabled, true);
+
+  // 禁用非当前账号 b2：不再进入候选，也不计入可用/积分汇总
+  setAccountEnabled("b2", false);
+  assert.equal(getAccount("b2").enabled, false);
+  assert.deepEqual(
+    getCandidateAccounts().map((a) => a.id),
+    ["b1", "b3"],
+  );
+  let summary = getCreditsSummary();
+  assert.equal(summary.enabledCount, 2);
+  assert.equal(summary.disabledCount, 1);
+  assert.equal(summary.okCount, 2);
+  assert.equal(summary.total, 800);
+
+  // 禁用当前账号 b1：activeId 自动切到首个启用账号 b3
+  setAccountEnabled("b1", false);
+  assert.equal(getActiveAccount().id, "b3");
+  assert.deepEqual(
+    getCandidateAccounts().map((a) => a.id),
+    ["b3"],
+  );
+  assert.throws(() => setActiveAccount("b2"), /禁用/);
+
+  // manual 策略也只使用启用的 active 账号
+  setStrategy("manual");
+  assert.deepEqual(
+    getCandidateAccounts().map((a) => a.id),
+    ["b3"],
+  );
+
+  // 重新启用 b2 后可设为当前
+  setAccountEnabled("b2", true);
+  setActiveAccount("b2");
+  assert.equal(getActiveAccount().id, "b2");
+
+  // 全部禁用后无 active、无候选、无可用积分
+  setAccountEnabled("b2", false);
+  setAccountEnabled("b3", false);
+  assert.equal(getActiveAccount(), null);
+  assert.deepEqual(getCandidateAccounts(), []);
+  summary = getCreditsSummary();
+  assert.equal(summary.enabledCount, 0);
+  assert.equal(summary.disabledCount, 3);
+  assert.equal(summary.total, 0);
 });
 
 // ============================================================

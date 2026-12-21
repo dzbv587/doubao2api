@@ -40,6 +40,7 @@ export async function normalize({
   functions,
   toolChoice,
   functionCall,
+  memoryProfileKey,
 }) {
   const normalizedTools = normalizeTools(tools, functions);
   const normalizedChoice = normalizeToolChoice(toolChoice, functionCall);
@@ -48,6 +49,18 @@ export async function normalize({
   const { key: modelKey, model: info } = await resolveModel(model);
   const rawEffort = reasoning ?? info?.defaultLevel ?? defaultEffort ?? 5;
   const effort = clampEffort(rawEffort, info?.levels, info?.defaultLevel);
+  const requestedProfile = memoryProfileKey == null ? "" : String(memoryProfileKey).trim().toLowerCase();
+  let resolvedProfile = info?.memoryProfileKey;
+  if (requestedProfile) {
+    const profiles = Array.isArray(info?.contextProfiles) ? info.contextProfiles : [];
+    if (!profiles.length) {
+      throw new Error(`当前模型不支持切换上下文档位（请求值：${requestedProfile}）`);
+    }
+    if (!profiles.includes(requestedProfile)) {
+      throw new Error(`不支持的上下文档位：${requestedProfile}（可选：${profiles.join(" / ")}）`);
+    }
+    resolvedProfile = requestedProfile;
+  }
   return {
     modelKey,
     modelItemKey: info?.modelItemKey ?? modelKey,
@@ -59,6 +72,7 @@ export async function normalize({
     modeId: info?.modeId,
     conversationMode: info?.conversationMode,
     modelExtraParams: info?.modelExtraParams,
+    memoryProfileKey: resolvedProfile,
     toolsEnabled: normalizedTools.length > 0 && normalizedChoice.mode !== "none",
     allowedToolNames: normalizedTools.map((t) => t.name),
   };
@@ -104,6 +118,7 @@ export async function* run({
   modeId,
   conversationMode,
   modelExtraParams,
+  memoryProfileKey,
   conversationId = "",
   keepConversation = false,
   account = null,
@@ -146,6 +161,7 @@ export async function* run({
         modeId,
         conversationMode,
         modelExtraParams,
+        memoryProfileKey,
         conversationId,
         keepConversation,
         account: acc,

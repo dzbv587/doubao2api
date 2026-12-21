@@ -33,6 +33,7 @@ export async function handleChatCompletions(
       functions: payload.functions,
       toolChoice: payload.tool_choice,
       functionCall: payload.function_call,
+      memoryProfileKey: payload.memory_profile_key ?? payload.context_length,
     });
   } catch (e) {
     return { error: makeError(e.message, { type: "invalid_request_error", status: 400 }) };

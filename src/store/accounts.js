@@ -27,6 +27,7 @@ function normalizeAccount(a) {
   if (!a || typeof a !== "object") return a;
   return {
     ...a,
+    enabled: a.enabled !== false,
     status: a.status === "invalid" || a.status === "exhausted" ? a.status : "ok",
     lastError: a.lastError ?? null,
     lastCheckedAt: a.lastCheckedAt ?? null,
@@ -42,6 +43,7 @@ function normalizeAccount(a) {
 function isUsableAccount(a) {
   return (
     a &&
+    a.enabled !== false &&
     a.status === "ok" &&
     Array.isArray(a.cookies) &&
     a.cookies.length > 0 &&
@@ -69,14 +71,18 @@ export function listAccounts() {
   const { accounts = [], activeId } = readStore(STORE, init);
   return accounts.map((raw) => {
     const a = normalizeAccount(raw);
-    return { ...a, active: a.id === activeId, cookies: undefined };
+    return { ...a, active: a.id === activeId && a.enabled !== false, cookies: undefined };
   });
 }
 
 export function getActiveAccount() {
   const { accounts = [], activeId } = readStore(STORE, init);
-  const found = accounts.find((a) => a.id === activeId) || accounts[0] || null;
-  return found ? normalizeAccount(found) : null;
+  const normalized = accounts.map(normalizeAccount);
+  const found =
+    normalized.find((a) => a.id === activeId && a.enabled !== false) ||
+    normalized.find((a) => a.enabled !== false) ||
+    null;
+  return found;
 }
 
 export function getAccount(id) {
@@ -95,7 +101,10 @@ export function getCandidateAccounts() {
   const normalized = (state.accounts || []).map(normalizeAccount);
 
   if (strategy === "manual") {
-    const active = normalized.find((a) => a.id === state.activeId) || normalized[0] || null;
+    const active =
+      normalized.find((a) => a.id === state.activeId && a.enabled !== false) ||
+      normalized.find((a) => a.enabled !== false) ||
+      null;
     return active && isUsableAccount(active) ? [active] : [];
   }
 
@@ -118,7 +127,7 @@ export function getCandidateAccounts() {
   });
 }
 
-/** 积分与状态汇总（供管理台概览/账号页使用） */
+/** 积分与状态汇总（供管理台概览/账号页使用；禁用账号不计入可用与总额度） */
 export function getCreditsSummary() {
   const accounts = listAccounts();
   let total = 0;
@@ -126,7 +135,12 @@ export function getCreditsSummary() {
   let okCount = 0;
   let invalidCount = 0;
   let exhaustedCount = 0;
+  let disabledCount = 0;
   for (const a of accounts) {
+    if (a.enabled === false) {
+      disabledCount++;
+      continue;
+    }
     if (a.status === "ok") okCount++;
     else if (a.status === "invalid") invalidCount++;
     else if (a.status === "exhausted") exhaustedCount++;
@@ -141,6 +155,8 @@ export function getCreditsSummary() {
     okCount,
     invalidCount,
     exhaustedCount,
+    disabledCount,
+    enabledCount: accounts.length - disabledCount,
     totalCount: accounts.length,
   };
 }
@@ -167,6 +183,7 @@ export function upsertAccount({ id, name, cookies, identity, userInfo }) {
     const account = {
       id: id || randomUUID(),
       name: name || (userInfo?.name ? `${userInfo.name}` : `账号 ${state.accounts.length + 1}`),
+      enabled: true,
       cookies,
       identity,
       userInfo: userInfo || null,
@@ -192,16 +209,42 @@ export function upsertAccount({ id, name, cookies, identity, userInfo }) {
 
 export function setActiveAccount(id) {
   return mutateStore(STORE, init, (state) => {
-    if (!state.accounts.some((a) => a.id === id)) throw new Error("账号不存在");
+    const target = state.accounts.find((a) => a.id === id);
+    if (!target) throw new Error("账号不存在");
+    if (target.enabled === false) throw new Error("账号已禁用，无法设为当前");
     state.activeId = id;
     return state;
   });
 }
 
+export function setAccountEnabled(id, enabled) {
+  let updated = null;
+  mutateStore(STORE, init, (state) => {
+    const a = state.accounts.find((x) => x.id === id);
+    if (!a) throw new Error("账号不存在");
+    const next = Boolean(enabled);
+    a.enabled = next;
+    if (!next) {
+      if (state.activeId === id) {
+        const fallback = state.accounts.find((x) => x.id !== id && x.enabled !== false);
+        state.activeId = fallback?.id || null;
+      }
+    } else if (!state.activeId) {
+      state.activeId = id;
+    }
+    updated = normalizeAccount(a);
+    return state;
+  });
+  return updated;
+}
+
 export function removeAccount(id) {
   return mutateStore(STORE, init, (state) => {
     state.accounts = state.accounts.filter((a) => a.id !== id);
-    if (state.activeId === id) state.activeId = state.accounts[0]?.id || null;
+    if (state.activeId === id) {
+      const fallback = state.accounts.find((x) => x.enabled !== false);
+      state.activeId = fallback?.id || null;
+    }
     return state;
   });
 }

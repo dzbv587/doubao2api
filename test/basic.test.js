@@ -147,6 +147,21 @@ test("BUILTIN_MODELS: 含 DeepSeek V4.1 Flash", () => {
   assert.equal(ds.name, "DeepSeek V4.1 Flash");
   assert.equal(ds.itemId, 10001);
   assert.ok(ds.levels.includes(5));
+  assert.equal(ds.memoryProfileKey, "1m");
+  assert.deepEqual(ds.contextProfiles, ["256k", "300k", "1m"]);
+});
+
+test("BUILTIN_MODELS: 三个 1M 模型都支持 256k/300k/1m", () => {
+  for (const key of [
+    "person-deepseek-v4-1-flash-261017",
+    "person-kimi-k3-1-pro-261111",
+    "person-qwen4-max",
+  ]) {
+    const m = BUILTIN_MODELS.find((x) => x.key === key);
+    assert.ok(m, key);
+    assert.equal(m.memoryProfileKey, "1m");
+    assert.deepEqual(m.contextProfiles, ["256k", "300k", "1m"]);
+  }
 });
 
 test("buildCompletionBody: 正确设置 itemId、agent_mode 与 extra_params", () => {
@@ -155,14 +170,17 @@ test("buildCompletionBody: 正确设置 itemId、agent_mode 与 extra_params", (
     modelKey: "person-deepseek-v4-1-flash-261017",
     reasoningEffort: 4,
     modelExtraParams: { memory_profile: "300k_230", total_window_size: "300000" },
+    memoryProfileKey: "1m",
   });
   assert.equal(ds.option.need_deep_think, 10001);
   assert.equal(ds.option.agent_mode, 1);
   assert.equal(ds.option.model_config.model_extra_params.total_window_size, "300000");
+  assert.equal(ds.option.model_config.memory_profile_key, "1m");
   assert.equal(ds.option.aggregate_params.conversation_mode, "office");
 
   const auto = buildCompletionBody({ text: "hi", modelKey: "9", reasoningEffort: 4 });
   assert.equal(auto.option.need_deep_think, 9);
+  assert.equal(auto.option.model_config.memory_profile_key, undefined);
 });
 
 test("parseSSE: 兼容 CRLF 和流结尾残余帧", async () => {
