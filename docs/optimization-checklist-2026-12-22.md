@@ -187,10 +187,10 @@
 - 验证方式：pi 日常使用 + 每日看 trace 汇总（复用命中率、重建率、错误率）；积分余额前后对照。
 - 回滚：配置改 false，立即生效（需重启网关）。
 - 实测观察记录：
-  - 测试条件：启用后 2 轮非流式短请求（`stream:true`、`x-session-affinity`、`reasoning_effort:off`、模型 `person-deepseek-v4-1-flash-261017`，账号 用户0612610995）。
-  - 实际表现：轮 1「只回复 OK」得 OK，耗时 3.72s；轮 2 只发单条「暗号是什么？只回复暗号本身」答出「绿色海豚」，耗时 3.48s → 服务端上下文确实经网关复用接上；`data/conversations.json` 生成 `hdr:s08-smoke-…` 记录，cid `38461524426664962`，`prefixHashes` 增长至 2。
-  - 指标变化：账号 requests 22→24；冒烟测试会话已 `batch_delete` 删除，测试会话记录已从 `data/conversations.json` 清理（当前 0 条）。
-  - 异常情况：账号状态 ok、无冷却、`lastError=null`；未出现 710022004/710022002。另注：流式响应仍未返回 `x-doubao-conversation-id` 头（仅非流式路径设置，属既有行为，不影响复用）。
+  - 测试条件：启用后两轮验证。① 首测非流式/流式短请求（脚本每轮只发单条当前消息、不带历史，非 pi 真实形态）；② 修正复测：模拟 pi 带全量历史（`[user, assistant, user]`），`x-session-affinity`、`reasoning_effort:off`、模型 `person-deepseek-v4-1-flash-261017`，账号 用户0612610995。
+  - 实际表现：① 首测轮 1 创建会话 cid `38461672606642690`；轮 2 因只发单条新消息、输入条数与上轮相同，被判 `no_new_messages` → 全量重建、新 cid `38461524426664962`（截图为该轮），并未命中复用；回答正确仅说明上游该模型存在跨会话记忆，不能作为复用证据。② 修正复测轮 1 得 OK（cid `38461671871214594`，prefixHashes=2）；轮 2 带全量历史只产生 1 条新增输入，命中复用：cid 保持一致、prefixHashes 2→3、`createdAt` 不变而 `updatedAt` 更新，发送增量仅「暗号是什么？只回复暗号本身」，1.53s 答出「紫色大象」。
+  - 指标变化：账号 requests 22→26；两次验证会话均已 `batch_delete` 删除，`data/conversations.json` 记录已清理（当前 0 条）。
+  - 异常情况：账号状态 ok、无冷却、`lastError=null`，未出现 710022004/710022002。备注：① 流式响应不返回 `x-doubao-conversation-id` 头（仅非流式路径设置，既有行为）；② `matchPromptPlan` 先判断 `plan.hashes.length <= storedHashes.length` → 报 `no_new_messages`，同条数但内容被替换时也会落到该标签（本次首测即此情况），不代表历史前缀真的相同。
   - 后续调整建议：观察期内每天看「请求轨迹」页的复用命中率/重建原因（重点 `prefix_mismatch`、`expired`）与错误率；用同一任务对照开启前后的累计 prompt tokens 与积分消耗；若出现串上下文或风控，将 `data/config.json` 改 `sessionReuse:false` 并重启回滚。
 
 ## S09（P1）确定性上下文裁剪
