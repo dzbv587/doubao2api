@@ -31,7 +31,7 @@ const ALL_ROUTES = [
 
 const DESCS = {
   overview: "调用趋势、豆包连接与接口地址",
-  accounts: "扫码绑定、多账号调度与积分管理",
+  accounts: "从客户端读取登录态、多账号调度与积分管理",
   keys: "创建、启停与配额控制",
   users: "系统用户与角色管理（仅管理员）",
   settings: "密码安全与运行环境",
@@ -303,8 +303,7 @@ function renderPage({ animate = false } = {}) {
       <button class="btn btn-sm" type="button" data-act="show-curl">${icon("terminal")}<span>调用示例</span></button>`,
     accounts: `
       <button class="btn btn-ghost btn-sm" type="button" data-act="refresh">${icon("refresh")}<span>重新检测</span></button>
-      <button class="btn btn-ghost btn-sm" type="button" data-act="import-client" title="读取本机已登录的豆包工作客户端 Cookie">${icon("users")}<span>从客户端读取</span></button>
-      <button class="btn btn-primary btn-sm" type="button" data-act="add-account">${icon("scan")}<span>扫码绑定</span></button>`,
+      <button class="btn btn-primary btn-sm" type="button" data-act="import-client" title="读取本机已登录的豆包工作客户端 Cookie">${icon("users")}<span>从客户端读取</span></button>`,
     keys: `
       <button class="btn btn-ghost btn-sm" type="button" data-act="show-curl">${icon("terminal")}<span>调用示例</span></button>
       <button class="btn btn-primary btn-sm" type="button" data-act="new-key">${icon("plus")}<span>生成新 Key</span></button>`,
@@ -427,7 +426,7 @@ function pageOverview() {
             : `<div class="empty" style="padding:20px 10px">
                 <div class="empty-title">未绑定豆包账号</div>
                 <div>绑定后即可通过 API 调用上游模型</div>
-                <button class="btn btn-primary btn-sm" type="button" data-act="goto-accounts" style="margin-top:12px">去扫码绑定</button>
+                <button class="btn btn-primary btn-sm" type="button" data-act="goto-accounts" style="margin-top:12px">去绑定账号</button>
               </div>`
         }
       </div>
@@ -496,7 +495,7 @@ function pageAccounts() {
   <div class="status-banner ${auth.ok ? "is-ok" : "is-err"}">
     <span class="dot ${auth.ok ? "dot-ok" : "dot-err"}"></span>
     <strong>${auth.ok ? "当前登录态有效" : "当前登录态异常"}</strong>
-    <span style="opacity:.85">${escapeHtml(auth.ok ? auth.name || auth.uid || "" : auth.reason || "请检查或重新扫码绑定")}</span>
+    <span style="opacity:.85">${escapeHtml(auth.ok ? auth.name || auth.uid || "" : auth.reason || "请检查或重新从客户端读取登录态")}</span>
   </div>
 
   <div class="section strategy-bar">
@@ -617,10 +616,9 @@ function pageAccounts() {
           <div class="empty">
             <div class="empty-icon">${icon("users")}</div>
             <div class="empty-title">还没有绑定豆包账号</div>
-            <div>使用豆包 App 扫码登录，或从本机豆包工作客户端读取登录态，凭证仅保存在本地</div>
+            <div>请在豆包工作客户端登录后，点击下方「从客户端读取」导入登录态，凭证仅保存在本地</div>
             <div class="row" style="justify-content:center;gap:8px;margin-top:14px">
-              <button class="btn btn-primary btn-sm" type="button" data-act="add-account">${icon("scan")}扫码绑定</button>
-              <button class="btn btn-sm" type="button" data-act="import-client">${icon("users")}从客户端读取</button>
+              <button class="btn btn-primary btn-sm" type="button" data-act="import-client">${icon("users")}从客户端读取</button>
             </div>
           </div>
         </div>`
@@ -1078,7 +1076,7 @@ async function doDeleteAccount(id) {
   const acc = state.data?.accounts?.find((a) => a.id === id);
   modal({
     title: "删除豆包账号",
-    desc: `确定删除「${acc?.name || "该账号"}」？删除后需重新扫码才能恢复。`,
+    desc: `确定删除「${acc?.name || "该账号"}」？删除后需重新登录才能恢复。`,
     actions: [
       { label: "取消", onClick: ({ close }) => close() },
       {
