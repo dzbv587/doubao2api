@@ -58,14 +58,14 @@ export const NORMAL_CHAT_MODELS = [
 
 /** 内置兜底表：上游接口挂了也能用 */
 export const BUILTIN_MODELS = [
-  { key: "person-deepseek-v4-1-flash-261017", itemId: 10001, name: "DeepSeek V4.1 Flash", levels: [3, 4, 5, 6, 7], defaultLevel: 4, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA, memoryProfileKey: "1m", contextProfiles: CONTEXT_PROFILES_1M },
-  { key: "person-deepseek-v4-pro-ga-260813", itemId: 10001, name: "DeepSeek V4 Pro", levels: [3, 4, 5, 6, 7], defaultLevel: 4, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA, memoryProfileKey: "1m", contextProfiles: CONTEXT_PROFILES_1M },
-  { key: "person-kimi-k3-1-pro-261111", itemId: 10001, name: "Kimi K3.1 Pro", levels: [3, 4, 5, 6, 7], defaultLevel: 4, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA, memoryProfileKey: "1m", contextProfiles: CONTEXT_PROFILES_1M },
-  { key: "person-kimi-k3-1-pro-highspeed-261111", itemId: 10001, name: "Kimi K3.1 Pro 高速", levels: [3, 4, 5, 6, 7], defaultLevel: 4, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA, memoryProfileKey: "1m", contextProfiles: CONTEXT_PROFILES_1M },
-  { key: "person-kimi-k3-261111", itemId: 10001, name: "Kimi K3", levels: [3, 4, 5, 6, 7], defaultLevel: 4, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA, memoryProfileKey: "1m", contextProfiles: CONTEXT_PROFILES_1M },
-  { key: "person-glm-5-3-261111", itemId: 10001, name: "GLM 5.3", levels: [3, 5, 7], defaultLevel: 5, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA, memoryProfileKey: "1m", contextProfiles: CONTEXT_PROFILES_1M },
-  { key: "person-glm-5-3-flash-261111", itemId: 10001, name: "GLM 5.3 Flash", levels: [3, 5, 7], defaultLevel: 5, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA, memoryProfileKey: "1m", contextProfiles: CONTEXT_PROFILES_1M },
-  { key: "person-qwen4-max", itemId: 10001, name: "Qwen 4 Max", levels: [3, 5, 6], defaultLevel: 5, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA, memoryProfileKey: "1m", contextProfiles: CONTEXT_PROFILES_1M },
+  { key: "person-deepseek-v4-1-flash-261017", itemId: 10001, name: "DeepSeek V4.1 Flash", levels: [3, 4, 5, 6, 7], defaultLevel: 4, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA, memoryProfileKey: "300k", contextProfiles: CONTEXT_PROFILES_1M },
+  { key: "person-deepseek-v4-pro-ga-260813", itemId: 10001, name: "DeepSeek V4 Pro", levels: [3, 4, 5, 6, 7], defaultLevel: 4, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA, memoryProfileKey: "300k", contextProfiles: CONTEXT_PROFILES_1M },
+  { key: "person-kimi-k3-1-pro-261111", itemId: 10001, name: "Kimi K3.1 Pro", levels: [3, 4, 5, 6, 7], defaultLevel: 4, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA, memoryProfileKey: "300k", contextProfiles: CONTEXT_PROFILES_1M },
+  { key: "person-kimi-k3-1-pro-highspeed-261111", itemId: 10001, name: "Kimi K3.1 Pro 高速", levels: [3, 4, 5, 6, 7], defaultLevel: 4, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA, memoryProfileKey: "300k", contextProfiles: CONTEXT_PROFILES_1M },
+  { key: "person-kimi-k3-261111", itemId: 10001, name: "Kimi K3", levels: [3, 4, 5, 6, 7], defaultLevel: 4, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA, memoryProfileKey: "300k", contextProfiles: CONTEXT_PROFILES_1M },
+  { key: "person-glm-5-3-261111", itemId: 10001, name: "GLM 5.3", levels: [3, 5, 7], defaultLevel: 5, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA, memoryProfileKey: "300k", contextProfiles: CONTEXT_PROFILES_1M },
+  { key: "person-glm-5-3-flash-261111", itemId: 10001, name: "GLM 5.3 Flash", levels: [3, 5, 7], defaultLevel: 5, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA, memoryProfileKey: "300k", contextProfiles: CONTEXT_PROFILES_1M },
+  { key: "person-qwen4-max", itemId: 10001, name: "Qwen 4 Max", levels: [3, 5, 6], defaultLevel: 5, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA, memoryProfileKey: "300k", contextProfiles: CONTEXT_PROFILES_1M },
   { key: "person-qwen3-8-max", itemId: 10001, name: "Qwen 3.8 Max", levels: [3, 5, 6], defaultLevel: 5, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA },
   { key: "person-qwen3-8-flash", itemId: 10001, name: "Qwen 3.8 Flash", levels: [3, 5, 6], defaultLevel: 5, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: THIRD_PARTY_EXTRA },
   { key: "5", itemId: 5, name: "豆包 2.1 Pro", levels: [3, 4, 5], defaultLevel: 4, agentMode: 1, modeId: "3", conversationMode: "office", modelExtraParams: DEFAULT_EXTRA },
@@ -107,7 +107,11 @@ function normalizeItem(item, modeCtx = {}) {
         .filter((k) => CONTEXT_PROFILES_1M.includes(k))
     : [];
   const contextProfiles = optionKeys.length ? [...new Set(optionKeys)] : undefined;
-  const memoryProfileKey = contextProfiles?.includes("1m") ? "1m" : undefined;
+  const memoryProfileKey = contextProfiles?.includes("300k")
+    ? "300k"
+    : contextProfiles?.includes("1m")
+      ? "1m"
+      : undefined;
 
   return {
     key,

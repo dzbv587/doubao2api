@@ -70,6 +70,7 @@ export async function importWorkClient({ userDataDir, profile = "auto" } = {}) {
   const clientInfo = picked.clientInfo || {};
   const identity = {
     deviceId: String(clientInfo.deviceId || ""),
+    iid: String(clientInfo.installId || ""),
     webId: String(clientInfo.webId || clientInfo.deviceId || ""),
     teaUuid: String(clientInfo.teaUuid || clientInfo.webId || clientInfo.deviceId || ""),
     fingerprint: cookieValue(cookies, "s_v_web_id"),

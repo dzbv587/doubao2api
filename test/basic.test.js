@@ -4,7 +4,8 @@ import { messagesToPrompt, contentToText, resolveReasoningEffort } from "../src/
 import { makeChunk, makeCompletion, makeModelList, makeError } from "../src/translate/response.js";
 import { parseSSE, consumeSSEEvents, buildCompletionBody } from "../src/upstream/completion.js";
 import { BUILTIN_MODELS } from "../src/upstream/models.js";
-import { buildQuery } from "../src/upstream/params.js";
+import { buildQuery, buildCompletionQuery } from "../src/upstream/params.js";
+import { buildUpstreamHeaders } from "../src/upstream/client.js";
 
 // ---------- 请求转换 ----------
 
@@ -157,6 +158,60 @@ test("buildQuery: 带上设备信息，去掉空值", () => {
   assert.doesNotMatch(q, /null/);
 });
 
+test("buildCompletionQuery: 对齐真实客户端参数，不带 ttwid/msToken/web_tab_id", () => {
+  const q = buildCompletionQuery({
+    deviceId: "3269271104006952",
+    iid: "3269271104011048",
+    webId: "7721689996671174163",
+    teaUuid: "3269271104006952",
+    fingerprint: "verify_mxvz60pa_old",
+    ttwid: "1%7Cabc",
+    webTabId: "should-not-appear",
+  });
+  const sp = new URLSearchParams(q);
+  assert.equal(sp.get("aid"), "1044603");
+  assert.equal(sp.get("real_aid"), "1044603");
+  assert.equal(sp.get("doubao_device_platform"), "desktop");
+  assert.equal(sp.get("web_platform"), "desktop");
+  assert.equal(sp.get("pc_version"), "2.41.23");
+  assert.equal(sp.get("runtime_version"), "3.50.7");
+  assert.equal(sp.get("client_platform"), "pc_client");
+  assert.equal(sp.get("iid"), "3269271104011048");
+  assert.equal(sp.get("fp"), "verify_3269271104006952");
+  assert.equal(sp.get("os"), "windows");
+  assert.equal(sp.get("version_code"), "20800");
+  assert.equal(sp.get("ttwid"), null);
+  assert.equal(sp.get("msToken"), null);
+  assert.equal(sp.get("web_tab_id"), null);
+  assert.ok(!q.includes("497858"));
+  assert.ok(!q.includes("undefined"));
+});
+
+test("buildUpstreamHeaders: completion 对齐客户端，其它接口保持原样", () => {
+  const acc = {
+    cookies: [{ name: "sessionid", value: "s" }],
+    identity: {
+      userAgent:
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36",
+    },
+  };
+  const h = buildUpstreamHeaders(acc, "/chat/completion", {});
+  assert.match(h["User-Agent"], /Chrome\/147\.0\.0\.0 Safari\/537\.36 SamanthaDoubaoWork\/2\.41\.23$/);
+  assert.equal(h.Cookie, "sessionid=s");
+  assert.equal(h["Content-Type"], "application/json; encoding=utf-8");
+  assert.equal(h["agw-js-conv"], "str");
+  assert.equal(h.Accept, "text/event-stream");
+  assert.equal(h.Origin, "https://www.doubao.com");
+  assert.equal(h["Sec-Fetch-Site"], "same-origin");
+  assert.equal(h["Sec-Fetch-Dest"], "empty");
+  assert.equal(h.Referer, undefined);
+
+  const legacy = buildUpstreamHeaders(acc, "/alice/commerce/sale/subscription/quota/summary/", {});
+  assert.equal(legacy["agw-js-conv"], "str, str");
+  assert.equal(legacy.Referer, "chrome://doubaowork-chat/");
+  assert.doesNotMatch(legacy["User-Agent"], /SamanthaDoubaoWork/);
+});
+
 // ---------- 内置模型表 ----------
 
 test("BUILTIN_MODELS: 含 DeepSeek V4.1 Flash", () => {
@@ -165,7 +220,7 @@ test("BUILTIN_MODELS: 含 DeepSeek V4.1 Flash", () => {
   assert.equal(ds.name, "DeepSeek V4.1 Flash");
   assert.equal(ds.itemId, 10001);
   assert.ok(ds.levels.includes(5));
-  assert.equal(ds.memoryProfileKey, "1m");
+  assert.equal(ds.memoryProfileKey, "300k");
   assert.deepEqual(ds.contextProfiles, ["256k", "300k", "1m"]);
 });
 
@@ -177,7 +232,7 @@ test("BUILTIN_MODELS: 三个 1M 模型都支持 256k/300k/1m", () => {
   ]) {
     const m = BUILTIN_MODELS.find((x) => x.key === key);
     assert.ok(m, key);
-    assert.equal(m.memoryProfileKey, "1m");
+    assert.equal(m.memoryProfileKey, "300k");
     assert.deepEqual(m.contextProfiles, ["256k", "300k", "1m"]);
   }
 });
@@ -188,13 +243,18 @@ test("buildCompletionBody: 正确设置 itemId、agent_mode 与 extra_params", (
     modelKey: "person-deepseek-v4-1-flash-261017",
     reasoningEffort: 4,
     modelExtraParams: { memory_profile: "300k_230", total_window_size: "300000" },
-    memoryProfileKey: "1m",
+    memoryProfileKey: "300k",
   });
   assert.equal(ds.option.need_deep_think, 10001);
   assert.equal(ds.option.agent_mode, 1);
   assert.equal(ds.option.model_config.model_extra_params.total_window_size, "300000");
-  assert.equal(ds.option.model_config.memory_profile_key, "1m");
-  assert.equal(ds.option.aggregate_params.conversation_mode, "office");
+  assert.equal(ds.option.model_config.model_extra_params.memory_profile, "300k_230");
+  assert.equal(ds.option.model_config.memory_profile_key, "300k");
+  assert.equal(ds.option.aggregate_params.conversation_mode, "");
+  assert.equal(ds.option.aggregate_params.mode_id, "3");
+  assert.deepEqual(ds.option.conversation_init_option, { need_ack_conversation: true });
+  assert.deepEqual(ds.option.queue_client_state, { queue_enabled: true, queue_is_empty: true, queue_submit_mode: 2 });
+  assert.deepEqual(ds.client_meta.local_permissions.map((p) => p.status), [1, 1, 1]);
 
   const auto = buildCompletionBody({ text: "hi", modelKey: "9", reasoningEffort: 4 });
   assert.equal(auto.option.need_deep_think, 9);

@@ -216,9 +216,11 @@ export async function importDesktop(userDataDir, wantedProfile = 'auto') {
  */
 async function readClientIdentity(profileDir, state) {
   const deviceId = String(state?.aha?.device?.device_id ?? '')
+  const installId = String(state?.aha?.device?.install_id ?? '')
   const tokens = await findTeaCache(join(profileDir, 'Local Storage', 'leveldb'))
   const clientInfo = {
     deviceId,
+    installId,
     webId: tokens?.web_id != null ? String(tokens.web_id) : '',
     teaUuid: tokens?.user_unique_id != null ? String(tokens.user_unique_id) : '',
   }

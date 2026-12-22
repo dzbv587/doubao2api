@@ -5,8 +5,58 @@
  */
 import { config } from "../config.js";
 import { getActiveAccount, setAccountCredits, markAccountFailure } from "../store/accounts.js";
-import { buildQuery } from "./params.js";
+import { buildQuery, buildCompletionQuery, CLIENT_VERSIONS } from "./params.js";
 import { log } from "../logger.js";
+
+const CLIENT_ORIGIN = "https://www.doubao.com";
+const FALLBACK_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36";
+
+/** /chat/completion 与其它管理接口区分：只有前者需要对齐真实桌面客户端外形 */
+export function isCompletionPath(path) {
+  const p = String(path || "");
+  return p === "/chat/completion" || p.startsWith("/chat/completion?");
+}
+
+/** 真实客户端 UA 末尾带 SamanthaDoubaoWork/<pc_version> */
+export function completionUserAgent(identity) {
+  const base = String(identity?.userAgent || "").trim() || FALLBACK_UA;
+  return /SamanthaDoubaoWork\//.test(base) ? base : `${base} SamanthaDoubaoWork/${CLIENT_VERSIONS.pcVersion}`;
+}
+
+/**
+ * 构造上游请求头。
+ * - /chat/completion：对齐真实豆包工作客户端（无 Referer、agw-js-conv: str、带 sec-fetch-*）
+ * - 其它接口：保持原有探测/清理请求的形状，避免影响已验证通过的调用
+ */
+export function buildUpstreamHeaders(acc, path, extraHeaders = {}) {
+  const cookie = (acc.cookies || []).map((c) => `${c.name}=${c.value}`).join("; ");
+  if (isCompletionPath(path)) {
+    return {
+      "User-Agent": completionUserAgent(acc.identity),
+      Cookie: cookie,
+      "Content-Type": "application/json; encoding=utf-8",
+      "agw-js-conv": "str",
+      Accept: "text/event-stream",
+      "Accept-Language": "*",
+      Origin: CLIENT_ORIGIN,
+      "Sec-Fetch-Site": "same-origin",
+      // 注：Node 内置 fetch(undici) 会在发出时强制写 sec-fetch-mode: cors，
+      // 这里显式设置会被覆盖，因此留给 undici 处理。
+      "Sec-Fetch-Dest": "empty",
+      ...extraHeaders,
+    };
+  }
+  return {
+    "User-Agent": acc.identity.userAgent,
+    Cookie: cookie,
+    "Content-Type": "application/json",
+    "agw-js-conv": "str, str",
+    Referer: "chrome://doubaowork-chat/",
+    Origin: config.baseUrl,
+    ...extraHeaders,
+  };
+}
 
 const AUTH_TEXT_RE = /user\s*invalid|login\s*expired|not\s*login|未登录|登录已过期|登录态失效/i;
 const EXHAUSTED_TEXT_RE = /积分|额度|余额|credit|quota|insufficient/i;
@@ -94,18 +144,13 @@ export async function upstreamFetch(path, opts = {}) {
   const { method = "POST", query = {}, body, headers = {}, signal, account, timeoutMs } = opts;
   const acc = account || requireAccount();
 
-  const qs = buildQuery(acc.identity, { msToken: getMsToken(acc.cookies), ...query });
+  const completion = isCompletionPath(path);
+  const qs = completion
+    ? buildCompletionQuery(acc.identity, query)
+    : buildQuery(acc.identity, { msToken: getMsToken(acc.cookies), ...query });
   const url = `${config.baseUrl}${path}?${qs}`;
 
-  const finalHeaders = {
-    "User-Agent": acc.identity.userAgent,
-    Cookie: cookieHeader(acc.cookies),
-    "Content-Type": "application/json",
-    "agw-js-conv": "str, str",
-    Referer: "chrome://doubaowork-chat/",
-    Origin: config.baseUrl,
-    ...headers,
-  };
+  const finalHeaders = buildUpstreamHeaders(acc, path, headers);
 
   const timeoutSignal = AbortSignal.timeout(timeoutMs || config.requestTimeoutMs);
   const composed = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;

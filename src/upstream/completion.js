@@ -19,9 +19,9 @@ import { upstreamFetch, upstreamJson, requireAccount, UpstreamError, classifyUps
 import { inferItemId } from "./models.js";
 
 const LOCAL_PERMISSIONS = [
-  { permission_name: "ACCESS_COARSE_LOCATION", status: 2 },
-  { permission_name: "ACCESS_FINE_LOCATION", status: 2 },
-  { permission_name: "ACCESS_BACKGROUND_LOCATION", status: 2 },
+  { permission_name: "ACCESS_COARSE_LOCATION", status: 1 },
+  { permission_name: "ACCESS_FINE_LOCATION", status: 1 },
+  { permission_name: "ACCESS_BACKGROUND_LOCATION", status: 1 },
 ];
 
 // ---------- 按账号粒度的并发信号量（Per-Account Semaphore） ----------
@@ -121,7 +121,7 @@ function sleep(ms, signal) {
 
 /**
  * 构造 /chat/completion 请求体（已精简，去掉本机工作区相关参数）。
- * - agentMode = 1（默认工作模式）：按模型动态设置 need_deep_think（9 / 5 / 10001），conversation_mode="office"，mode_id="3"
+ * - agentMode = 1（默认工作模式）：按模型动态设置 need_deep_think（9 / 5 / 10001），conversation_mode=""，mode_id="3"
  * - agentMode = 2（普通对话模式）：doubao-fast ("0") / doubao-expert ("3")，need_deep_think=0，conversation_mode="1"，mode_id="1"
  * - conversationId 非空时复用已有上游会话（need_create_conversation=false）
  */
@@ -146,7 +146,7 @@ export function buildCompletionBody({
       ? 0
       : inferItemId(modelKey);
   const resolvedModeId = String(modeId ?? (isNormalChat ? "1" : "3"));
-  const resolvedConvMode = conversationMode ?? (isNormalChat ? "1" : "office");
+  const resolvedConvMode = conversationMode ?? (isNormalChat ? "1" : "");
   const extraParams =
     modelExtraParams && typeof modelExtraParams === "object"
       ? modelExtraParams
@@ -207,6 +207,7 @@ export function buildCompletionBody({
       unique_key: randomUUID(),
       start_seq: 0,
       need_create_conversation: !reuseCid,
+      conversation_init_option: { need_ack_conversation: true },
       regen_query_id: [],
       edit_query_id: [],
       regen_instruction: "",
@@ -218,6 +219,7 @@ export function buildCompletionBody({
       support_lazy_fetch_stream: true,
       is_ai_playground: false,
       is_old_user: true,
+      queue_client_state: { queue_enabled: true, queue_is_empty: true, queue_submit_mode: 2 },
       recovery_option: {
         is_recovery: false,
         req_create_time_sec: Math.floor(Date.now() / 1000),
@@ -532,10 +534,6 @@ export async function* streamCompletion({
           account: acc,
           body,
           signal,
-          headers: {
-            "x-flow-trace": `04-${randomUUID().replace(/-/g, "")}-000c4978ecbfb7f5-01`,
-            "last-event-id": "undefined",
-          },
         });
 
         if (!res.ok) {
