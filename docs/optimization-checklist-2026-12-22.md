@@ -26,7 +26,7 @@
 | 5 | S05 | P0 | pi 展示名配置（已完成） | pi 配置 | 已完成 |
 | 6 | S06 | P0 | 网关会话增量复用 | 代码+配置 | 已完成 |
 | 7 | S07 | P0 | 轨迹 diff 与复用校验 | 代码+UI | 已完成 |
-| 8 | S08 | P0 | 复用放量与 pi 实测观察 | 实测 | 待办 |
+| 8 | S08 | P0 | 复用放量与 pi 实测观察 | 实测 | 观察中 |
 | 9 | S09 | P1 | 确定性上下文裁剪 | 代码+配置 | 待办 |
 | 10 | S10 | P2 | Host/Origin 安全闸门 | 代码+配置 | 待办 |
 | 11 | S11 | P2 | 日志/轨迹脱敏审计 | 审查 | 待办 |
@@ -178,15 +178,20 @@
 
 ## S08（P0）复用放量与 pi 实测观察
 
-- [ ] 完成
+- [x] 启用完成（生产观察期进行中）
 - 目标：在真实 pi 工作流确认收益与稳定性后再默认开启。
-- 当前值：`DOB_SESSION_REUSE=false`。
+- 当前值：已开启——`data/config.json` 写入 `{"sessionReuse":true,"sessionTtlMs":1800000,"sessionMax":20}`（环境变量 `DOB_SESSION_REUSE` 未设，配置文件优先级兜底）；生产网关 17:20 重启（后台任务 `iAeK1a`，HTTP 200，账号登录态有效）。
 - 目标值：观察 1~2 天无异常后改 true（或 data/config.json 写 `sessionReuse:true`）。
 - 影响范围：所有 pi 请求走增量路径。
 - 修改前后对比：同任务积分/耗时对照。
 - 验证方式：pi 日常使用 + 每日看 trace 汇总（复用命中率、重建率、错误率）；积分余额前后对照。
 - 回滚：配置改 false，立即生效（需重启网关）。
-- 实测观察记录：待填。
+- 实测观察记录：
+  - 测试条件：启用后 2 轮非流式短请求（`stream:true`、`x-session-affinity`、`reasoning_effort:off`、模型 `person-deepseek-v4-1-flash-261017`，账号 用户0612610995）。
+  - 实际表现：轮 1「只回复 OK」得 OK，耗时 3.72s；轮 2 只发单条「暗号是什么？只回复暗号本身」答出「绿色海豚」，耗时 3.48s → 服务端上下文确实经网关复用接上；`data/conversations.json` 生成 `hdr:s08-smoke-…` 记录，cid `38461524426664962`，`prefixHashes` 增长至 2。
+  - 指标变化：账号 requests 22→24；冒烟测试会话已 `batch_delete` 删除，测试会话记录已从 `data/conversations.json` 清理（当前 0 条）。
+  - 异常情况：账号状态 ok、无冷却、`lastError=null`；未出现 710022004/710022002。另注：流式响应仍未返回 `x-doubao-conversation-id` 头（仅非流式路径设置，属既有行为，不影响复用）。
+  - 后续调整建议：观察期内每天看「请求轨迹」页的复用命中率/重建原因（重点 `prefix_mismatch`、`expired`）与错误率；用同一任务对照开启前后的累计 prompt tokens 与积分消耗；若出现串上下文或风控，将 `data/config.json` 改 `sessionReuse:false` 并重启回滚。
 
 ## S09（P1）确定性上下文裁剪
 
