@@ -3,7 +3,7 @@
  * 命令行工具
  *   node cli/dob.js doctor   自检
  *   node cli/dob.js models   列出可用模型
- *   node cli/dob.js login    从本机豆包工作客户端导入凭证（备用通道，正常用管理台扫码）
+ *   node cli/dob.js import-client  从本机豆包工作客户端导入登录态（推荐，正常用管理台「从客户端读取」）
  */
 import { randomUUID } from "node:crypto";
 import { config, ensureDataDir } from "../src/config.js";
@@ -64,7 +64,7 @@ async function cmdLogin() {
       `连不上豆包工作调试端口 ${CDP_PORT}。\n` +
         `先完全退出客户端，再用这条命令启动它：\n` +
         `  "%LOCALAPPDATA%\\DoubaoWork\\Application\\app\\DoubaoWork.exe" --remote-debugging-port=${CDP_PORT}\n` +
-        `（正常登录建议直接用管理台扫码，更简单）`,
+        `（正常登录建议直接用管理台「从客户端读取」）`,
     );
   }
   const page = list.find((t) => (t.url || "").includes("doubaowork-chat/chat")) || list.find((t) => t.type === "page");
@@ -121,7 +121,7 @@ async function cmdDoctor() {
   const summary = getCreditsSummary();
   accounts.length
     ? ok(`账号: ${accounts.length} 个（${summary.okCount} 可用，调度策略=${getStrategy()}）`)
-    : bad("账号: 无，打开管理台扫码登录");
+    : bad("账号: 无，打开管理台「从客户端读取」登录");
 
   const active = getActiveAccount();
   if (active) {

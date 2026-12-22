@@ -1,6 +1,6 @@
 # doubao2api
 
-> **零依赖 Node.js（ESM）多协议 AI 模型网关**：将**豆包工作（DoubaoWork）**内置的豆包模型及 DeepSeek、Kimi、GLM、Qwen 等第三方大模型，统一转换为标准的 **OpenAI** 与 **Anthropic** 接口对外提供服务，并自带网页管理台（用户鉴权、豆包 App 扫码绑定、多账号调度池与 API Key 配额管理）。
+> **零依赖 Node.js（ESM）多协议 AI 模型网关**：将**豆包工作（DoubaoWork）**内置的豆包模型及 DeepSeek、Kimi、GLM、Qwen 等第三方大模型，统一转换为标准的 **OpenAI** 与 **Anthropic** 接口对外提供服务，并自带网页管理台（用户鉴权、从本机豆包工作客户端读取登录态、多账号调度池与 API Key 配额管理）。
 
 ```text
 客户端（Cherry Studio / Claude Code / OpenAI SDK）
@@ -20,7 +20,7 @@ doubao2api（/v1/chat/completions · /v1/responses · /v1/messages）
 
 1. **三套主流协议一站兼容**：一套服务同时暴露 `POST /v1/chat/completions`（OpenAI Chat）、`POST /v1/responses`（OpenAI Responses）、`POST /v1/messages`（Anthropic Messages）与 `GET /v1/models`，均支持流式（SSE）、非流式及 **Tools / Function Calling 协议适配**。
 2. **零第三方依赖**：`package.json` 的 `dependencies` 为 `{}`，仅基于 Node.js（≥ 20）内置模块与原生 `fetch`，无需 `npm install` 即可运行。
-3. **开箱即用的 Web 管理台**：纯静态 SPA 极简浅色界面，提供调用趋势图、豆包 App 网页扫码绑定、多账号积分/轮询调度、API Key 每日额度控制、多用户角色权限管理。
+3. **开箱即用的 Web 管理台**：纯静态 SPA 极简浅色界面，提供调用趋势图、从本机豆包工作客户端读取登录态、多账号积分/轮询调度、API Key 每日额度控制、多用户角色权限管理。
 4. **生产可用特性**：单账号并发信号量防风控、首字前指数退避重试与故障自动切号、实时积分探测、`SSE_REPLY_END` 提前收尾降延迟、三协议 Token 估算与 `stream_options.include_usage`、默认自动清理临时会话（不污染豆包工作历史记录）。
 
 | 桌面端管理台（API Key 与接入指引） | 移动端自适应视图 |
@@ -141,11 +141,12 @@ nginx -t && systemctl reload nginx
   └──────────────────────────────────────────────┘
 ```
 
-### 2. 登录管理台并扫码绑定豆包账号
+### 2. 登录管理台并从客户端读取豆包账号
 1. 浏览器访问 `http://<服务器地址>:8787/`，使用 `admin` 登录。
-2. 进入 **「账号」** 页面 → 点击 **「扫码绑定」**。
-3. 使用手机 **豆包 App**（对话 → 右下角 **+** → **扫一扫**）扫码确认登录。
-4. 可绑定多个豆包账号，并在「账号」页切换调度策略（**积分优先** / **轮询调度** / **手动指定**）、刷新实时积分或恢复失效账号。
+2. 先在本机 **豆包工作客户端** 登录目标账号（打开一次对话页，确保登录态已落到本地）。
+3. 进入管理台 **「账号」** 页面 → 点击 **「从客户端读取」**，自动导入客户端 Cookie 与设备标识（`device_id` / `web_id` / `install_id` 等）。
+   - 若提示 Cookies 文件被占用，先完全退出豆包工作客户端（任务栏右键 → 退出）再重试。
+4. 可导入多个豆包账号，并在「账号」页切换调度策略（**积分优先** / **轮询调度** / **手动指定**）、刷新实时积分或恢复失效账号。
 
 ### 3. 生成 API Key 并运行自检
 1. 在 **「API Key」** 页面点击 **「生成新 Key」**（可配置每日请求额度，明文仅显示一次）。
@@ -210,7 +211,8 @@ npm run doctor            # 自检：账号 / 登录态 / 积分 / 模型 / API 
 npm run models            # 列出当前可用模型与推理档位
 npm run key               # 命令行快速生成一个 API Key
 npm test                  # 运行全部单元测试与离线 HTTP 回归（node --test）
-node cli/dob.js login     # 备用：从本机豆包客户端 CDP 调试端口导入凭证
+node cli/dob.js import-client # 从本机豆包工作客户端读取登录态（推荐，需先退出客户端释放 Cookies 锁）
+node cli/dob.js login     # 旧版：从本机豆包客户端 CDP 调试端口导入凭证（备用）
 ```
 
 ---
@@ -223,13 +225,13 @@ doubao2api/
 │   ├── index.js              服务入口、首次初始化与账号保活
 │   ├── server.js             HTTP 路由、鉴权与静态托管
 │   ├── config.js             环境变量与运行配置加载
-│   ├── auth/                 管理台会话、豆包扫码、CookieJar
+│   ├── auth/                 管理台会话、客户端登录态导入、CookieJar
 │   ├── store/                原子 JSON 存储（用户、账号池、API Key）
 │   ├── protocols/            OpenAI Chat / Responses / Anthropic 协议适配与切号
 │   ├── upstream/             上游客户端、错误分类、并发信号量、SSE 解析与模型路由
 │   └── translate/            请求拍平与响应/Token 估算构造
 ├── public/                   纯原生静态管理台（HTML / CSS / ESM JS）
-├── cli/dob.js                CLI 自检、模型查看、生 Key 与备用 CDP 导入
+├── cli/dob.js                CLI 自检、模型查看、生 Key 与客户端登录态导入
 ├── deploy/                   systemd 服务单元与 Nginx 反代配置模板
 ├── docs/                     部署指南与界面截图
 ├── test/                     node:test 单元测试套件
