@@ -334,6 +334,64 @@ function extractFirstJsonObject(s) {
   return null;
 }
 
+/**
+ * 容错修复字符串字面量里的非法 JSON 转义：
+ * - 模型常把 shell 写法原样塞进 JSON，如 `\;` / `\%` / `\d`，JSON 只允许 " \ / b f n r t u
+ *   → 非法反斜杠补成 `\\`，解析后仍是原字符
+ * - 字符串内出现裸换行/制表符 → 转成 `\n` / `\t`
+ * 只在引号思考下处理，非字符串部分原样保留。
+ */
+function repairJsonStringEscapes(s) {
+  let out = "";
+  let inStr = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (!inStr) {
+      if (ch === '"') inStr = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = false;
+      out += ch;
+      continue;
+    }
+    if (ch === "\n") {
+      out += "\\n";
+      continue;
+    }
+    if (ch === "\r") {
+      out += "\\r";
+      continue;
+    }
+    if (ch === "\t") {
+      out += "\\t";
+      continue;
+    }
+    if (ch === "\\") {
+      const next = s[i + 1];
+      if (next === undefined) {
+        out += "\\\\";
+        continue;
+      }
+      if (next === "u" && /^[0-9a-fA-F]{4}$/.test(s.slice(i + 2, i + 6))) {
+        out += "\\u";
+        continue;
+      }
+      if ('"\\/bfnrt'.includes(next)) {
+        out += "\\" + next;
+        i++;
+        continue;
+      }
+      // 非法转义：保留反斜杠本身
+      out += "\\\\";
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
 /** 尝试解析 <tool_call>...</tool_call> 内部的 JSON */
 function parseToolCallBody(raw, allowedNames, idPrefix) {
   let s = String(raw || "").trim();
@@ -341,13 +399,14 @@ function parseToolCallBody(raw, allowedNames, idPrefix) {
   // 容错：部分模型偶尔会套一层 ```json ... ```
   const fence = s.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   if (fence) s = fence[1].trim();
+  const repaired = repairJsonStringEscapes(s);
 
   let obj;
   try {
-    obj = JSON.parse(s);
+    obj = JSON.parse(repaired);
   } catch {
     // 容错：模型偶发多写闭合花括号（如 ..."timeout":30}}}）或标签内夹带多余文本，提取首个配对对象即可
-    obj = extractFirstJsonObject(s);
+    obj = extractFirstJsonObject(repaired);
   }
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
 

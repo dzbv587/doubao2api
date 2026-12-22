@@ -164,6 +164,29 @@ test("parseToolCallsFromText: 容忍尾部多余花括号与字符串内花括�
   assert.equal(res3.text, invalid);
 });
 
+test("parseToolCallsFromText: 容忍字符串里非法反斜杠转义（如 shell 的 \\;）与裸换行", () => {
+  // 模型把 shell 写法原样塞进 JSON 字符串（12-22 实际坏输出：\; 是非法 JSON 转义）
+  const bad =
+    "换 bash 原生命令，递归列出所有文件并按修改时间倒序： " +
+    "<tool_call>{\"name\":\"bash\",\"arguments\":{\"command\":\"find . -type f -exec stat --printf '%y %n\\\\n' {} \\; | sort -k1,1r\",\"timeout\":30}}</tool_call>";
+  const res = parseToolCallsFromText(bad, { allowedNames: ["bash"] });
+  assert.equal(res.toolCalls.length, 1);
+  assert.equal(res.toolCalls[0].name, "bash");
+  assert.equal(
+    res.toolCalls[0].arguments.command,
+    "find . -type f -exec stat --printf '%y %n\\n' {} \\; | sort -k1,1r"
+  );
+  assert.equal(res.toolCalls[0].arguments.timeout, 30);
+  assert.match(res.text, /^换 bash 原生命令/);
+
+  // 字符串里出现裸换行同样能恢复
+  const multiline =
+    '<tool_call>{"name":"bash","arguments":{"command":"echo a\necho b"}}</tool_call>';
+  const res2 = parseToolCallsFromText(multiline, { allowedNames: ["bash"] });
+  assert.equal(res2.toolCalls.length, 1);
+  assert.equal(res2.toolCalls[0].arguments.command, "echo a\necho b");
+});
+
 // ============================================================
 // 3. 三协议历史工具消息拍平
 // ============================================================
