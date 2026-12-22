@@ -19,8 +19,8 @@
 
 | 序 | ID | 优先级 | 事项 | 类型 | 状态 |
 |---|---|---|---|---|---|
-| 1 | S01 | P0 | 提交当前未提交改动 | git | 待办 |
-| 2 | S02 | P0 | 复用多轮语义实测（零代码） | 实测 | 待办 |
+| 1 | S01 | P0 | 提交当前未提交改动 | git | 已完成 |
+| 2 | S02 | P0 | 复用多轮语义实测（零代码） | 实测 | 已完成 |
 | 3 | S03 | P0 | pi 会话 ID 发射探针（配置） | pi 配置 | 待办 |
 | 4 | S04 | P0 | pi 思考档位配置（已完成） | pi 配置 | 已完成 |
 | 5 | S05 | P0 | pi 展示名配置（已完成） | pi 配置 | 已完成 |
@@ -38,7 +38,7 @@
 
 ## S01（P0）提交当前未提交改动
 
-- [ ] 完成
+- [x] 完成
 - 目标：让工作区干净，后续每项改动可独立 revert。
 - 当前值：8 个修改文件 + 4 个新增文件未提交。
 - 目标值：一个 commit（建议 `feat: tool nudge prefix preflight, traces, normal-chat routing and effort mapping`），push 到 origin/main。
@@ -47,15 +47,15 @@
 - 验证方式：`git status --short`；`node --test` 103/103；`git log --oneline -2`。
 - 回滚：`git revert <hash>`。
 - 实测观察记录：
-  - 测试条件：本地全量测试。
-  - 实际表现：待填。
-  - 指标变化：待填。
-  - 异常情况：待填。
-  - 后续调整建议：待填。
+  - 测试条件：2026-12-22 15:36 本地全量测试（Node 22.23.4）；`git push origin main`。
+  - 实际表现：commit `eba10ad feat: tool nudge prefix preflight, traces, normal-chat routing and effort mapping` 已推送（11 files changed, +1324/-109，含 README、config、core、openai-chat、server、request、tools、basic.test、trace.js、nudge-trace.test.js、checklist）；`git status --short` 仅剩未跟踪 `.workbuddy/`。
+  - 指标变化：测试 103/103 通过、0 失败（883ms）。
+  - 异常情况：仅 Git 换行符 LF→CRLF 警告，无功能影响。
+  - 后续调整建议：后续每项单独 commit，保持可独立 revert；`.workbuddy/` 不提交。
 
 ## S02（P0）复用多轮语义实测（零代码，先决条件）
 
-- [ ] 完成
+- [x] 完成
 - 目标：确认豆包普通对话模式在 `need_create_conversation=false` + 固定 cid 时**真的保留服务端多轮上下文**；这是 S06 的先决条件。
 - 当前值：网关已支持 `x-doubao-conversation-id: new` / 回传 cid 复用，但从未做多轮语义验证；默认每轮新建+自动删除。
 - 目标值：得到明确结论（保留 / 不保留 / 部分保留），并记录 cid 生命周期。
@@ -68,11 +68,11 @@
   4. 间隔 ≥2s；结束后手动删除该测试会话（管理台或 batch_delete）。
 - 回滚：无需（只读实测）；若触发风控立即停止并等待冷却。
 - 实测观察记录：
-  - 测试条件：单账号（用户0612610995）、普通对话模式、reasoning 默认档、4 轮短请求。
-  - 实际表现：待填（轮 2 是否答出暗号 / 轮 4 是否答出新暗号）。
-  - 指标变化：待填（每轮耗时、prompt tokens、cid 是否稳定）。
-  - 异常情况：待填（710022004 / 上下文不保留 / cid 失效）。
-  - 后续调整建议：待填（若不保留 → S06 改为「客户端增量+网关全量重发」的折中或放弃复用，转 S09）。
+  - 测试条件：2026-12-22 15:37，单账号 用户0612610995（strategy=manual），模型 `person-deepseek-v4-1-flash-261017`（普通对话模式），非流式，每轮仅发送当轮 1 条 user 消息（不携带历史）；轮间隔 4s（受上一轮耗时影响实际约 7~10s）。
+  - 实际表现：**结论：保留**。轮 1（`new`）返回 cid `38461670367735298`，答 `OK`；轮 2 只发「暗号是什么？只回复暗号本身」→ 答「蓝色河马」；轮 3「把暗号改成红色狐狸」→ `OK`；轮 4 → 答「红色狐狸」；四轮响应头 `x-doubao-conversation-id` 完全一致。
+  - 指标变化：耗时 5.85s / 3.25s / 4.50s / 3.72s；`finish_reason` 均为 `stop`；usage 为本地估算（13/1、13/4、13/1、15/4 tokens），不反映服务端真实上下文长度。
+  - 异常情况：无 710022004 / 710022002 / 710012000；账号 status=ok、cooldownUntil=0、lastError=null；requests 15→19；测试会话已用同账号 `batch_delete` 删除成功。
+  - 后续调整建议：S06 会话增量复用成立，可按计划实现；实现时保留 cid 需配合 `keepConversation=true`（避免自动删除临时会话），并处理过期/错配后的全量重建；测试脚本与结果留在 `.workbuddy/tmp/`（不提交）。
 
 ## S03（P0）pi 会话 ID 发射探针（pi 配置）
 
