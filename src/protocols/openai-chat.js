@@ -21,7 +21,7 @@ import {
 
 export async function handleChatCompletions(
   payload,
-  { signal, conversationId = "", keepConversation = false, trace = null, _run = run } = {},
+  { signal, conversationId = "", keepConversation = false, trace = null, sessionKey = "", _run = run } = {},
 ) {
   const { model, messages, stream = false } = payload || {};
   const traceUpdate = (patch) => {
@@ -58,6 +58,8 @@ export async function handleChatCompletions(
   const includeUsage = payload?.stream_options?.include_usage === true;
   const toolsEnabled = Boolean(norm.toolsEnabled);
   const nudgeEnabled = Boolean(config.toolNudgeRetry && toolsEnabled);
+  // 自动会话复用仅在开启配置且存在会话键时生效；工具纠偏重试必须全量重建，避免把全量 prompt 追加进旧会话
+  const sessionMode = Boolean(config.sessionReuse && sessionKey);
 
   traceUpdate({
     model: norm.modelKey,
@@ -80,7 +82,7 @@ export async function handleChatCompletions(
   const retryConversationId = (resolvedCid) =>
     keepConversation ? resolvedCid || conversationId || "" : conversationId;
 
-  let events = _run({ ...norm, conversationId, keepConversation, signal });
+  let events = _run({ ...norm, conversationId, keepConversation, signal, sessionKey, trace });
   let resolvedCid = conversationId || "";
 
   if (stream) {
@@ -244,12 +246,17 @@ export async function handleChatCompletions(
             nudgeUsed = true;
             traceUpdate({ toolNudgeRetry: true, toolNudgeReason: retryReason });
             log.warn("工具调用兜底重试：首段正文疑似声称工具接口异常，按纠偏提示重试一次");
+            const retryCid = sessionMode ? "" : retryConversationId(resolvedCid);
+            if (sessionMode) resolvedCid = "";
             currentEvents = _run({
               ...norm,
               prompt: buildNudgedPrompt(norm.prompt),
-              conversationId: retryConversationId(resolvedCid),
-              keepConversation,
+              conversationId: retryCid,
+              keepConversation: sessionMode ? true : keepConversation,
               signal,
+              sessionKey,
+              trace,
+              allowSessionReuse: false,
             });
             continue;
           }
@@ -288,16 +295,21 @@ export async function handleChatCompletions(
   let toolCalls = [];
 
   while (true) {
-    const attemptEvents =
-      nudgeUsed
-        ? _run({
-            ...norm,
-            prompt: buildNudgedPrompt(norm.prompt),
-            conversationId: retryConversationId(resolvedCid),
-            keepConversation,
-            signal,
-          })
-        : events;
+    let attemptEvents = events;
+    if (nudgeUsed) {
+      const retryCid = sessionMode ? "" : retryConversationId(resolvedCid);
+      if (sessionMode) resolvedCid = "";
+      attemptEvents = _run({
+        ...norm,
+        prompt: buildNudgedPrompt(norm.prompt),
+        conversationId: retryCid,
+        keepConversation: sessionMode ? true : keepConversation,
+        signal,
+        sessionKey,
+        trace,
+        allowSessionReuse: false,
+      });
+    }
     rawContent = "";
     reasoningParts = [];
     finishReason = "stop";

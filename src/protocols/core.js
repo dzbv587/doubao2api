@@ -3,10 +3,31 @@
  */
 import { config } from "../config.js";
 import { resolveModel } from "../upstream/models.js";
-import { streamCompletion } from "../upstream/completion.js";
+import { streamCompletion, scheduleDeleteConversation } from "../upstream/completion.js";
 import { UpstreamError, classifyUpstreamError } from "../upstream/client.js";
-import { getCandidateAccounts, getCooldownInfo, getAccountCooldown, markAccountSuccess, markAccountFailure } from "../store/accounts.js";
-import { messagesToPrompt, resolveReasoningEffort } from "../translate/request.js";
+import {
+  getCandidateAccounts,
+  getCooldownInfo,
+  getAccountCooldown,
+  getAccount,
+  markAccountSuccess,
+  markAccountFailure,
+} from "../store/accounts.js";
+import {
+  messagesToPrompt,
+  resolveReasoningEffort,
+  buildPromptPlan,
+  matchPromptPlan,
+  buildIncrementalPrompt,
+} from "../translate/request.js";
+import { estimateTokens } from "../translate/response.js";
+import {
+  getConversationRecord,
+  saveConversationRecord,
+  deleteConversationRecord,
+  pruneConversationRecords,
+  acquireConversationLock,
+} from "../store/conversations.js";
 import { normalizeTools, normalizeToolChoice, buildToolsSystemPrompt, formatToolCallTag } from "../translate/tools.js";
 import { log } from "../logger.js";
 
@@ -48,6 +69,7 @@ export async function normalize({
   const normalizedChoice = normalizeToolChoice(toolChoice, functionCall);
   const toolsPrompt = buildToolsSystemPrompt(normalizedTools, normalizedChoice);
   const prompt = messagesToPrompt(messages, { toolsPrompt });
+  const promptPlan = buildPromptPlan(messages, { toolsPrompt });
   const { key: modelKey, model: info } = await resolveModel(model);
   const rawEffort = reasoning ?? info?.defaultLevel ?? defaultEffort ?? 5;
   // 0 表示明确关闭思考（off），不参与档位夹取，避免被对齐到最低思考档
@@ -84,6 +106,7 @@ export async function normalize({
     modelName: info?.name || modelKey,
     effort,
     prompt,
+    promptPlan,
     itemId: routed?.itemId,
     agentMode: routed?.agentMode,
     modeId: routed?.modeId,
@@ -130,6 +153,7 @@ export async function* run({
   modelItemKey,
   effort,
   prompt,
+  promptPlan = null,
   itemId,
   agentMode,
   modeId,
@@ -140,143 +164,307 @@ export async function* run({
   keepConversation = false,
   account = null,
   signal,
+  sessionKey = "",
+  allowSessionReuse = true,
+  trace = null,
   // 供单测注入的依赖钩子
   _getCandidates = getCandidateAccounts,
   _streamCompletion = streamCompletion,
   _markSuccess = markAccountSuccess,
   _markFailure = markAccountFailure,
+  _deleteConversation = scheduleDeleteConversation,
+  _getAccount = getAccount,
+  _now = Date.now,
 }) {
   signal?.throwIfAborted();
-  const candidates = account ? [account] : _getCandidates();
-  if (!candidates.length) {
-    const cooling = account ? getAccountCooldown(account.id) : getCooldownInfo();
-    if (cooling) {
-      const kind = cooling.kind || "risk";
-      const untilText = new Date(cooling.until).toLocaleTimeString("zh-CN", { hour12: false });
-      yield {
-        type: "error",
-        message: `账号${cooling.name ? `「${cooling.name}」` : ""}处于${kind === "risk" ? "风控验证" : "频控"}冷却中，预计 ${untilText} 后恢复；请勿反复请求`,
-        code: kind === "risk" ? 710022004 : 710022002,
-        kind,
-        httpStatus: kind === "risk" ? 503 : 429,
-      };
-    } else {
-      yield {
-        type: "error",
-        message: "没有可用账号，请先在管理台从豆包工作客户端读取登录态，或恢复已失效/耗尽账号",
-        code: "NO_ACCOUNT",
-        kind: "auth",
-        httpStatus: 503,
-      };
-    }
-    return;
-  }
-
-  let lastErr = null;
-  const upstreamModelKey = modelItemKey ?? modelKey;
-
-  for (let i = 0; i < candidates.length; i++) {
-    const acc = candidates[i];
-    const hasNext = i < candidates.length - 1;
-    let committed = false;
-    let failedBeforeCommit = false;
-
+  const traceUpdate = (patch) => {
     try {
-      const stream = _streamCompletion({
-        text: prompt,
-        modelKey: upstreamModelKey,
-        reasoningEffort: effort,
-        itemId,
-        agentMode,
-        modeId,
-        conversationMode,
-        modelExtraParams,
-        memoryProfileKey,
-        conversationId,
-        keepConversation,
-        account: acc,
-        signal,
-      });
+      trace?.update?.(patch);
+    } catch {}
+  };
+  const cleanupConversation = (cid, accountId) => {
+    const id = String(cid || "").trim();
+    if (!id || id === "0") return;
+    try {
+      const acc = accountId ? _getAccount(accountId) : null;
+      if (acc) _deleteConversation(id, acc);
+    } catch {}
+  };
 
-      for await (const ev of stream) {
-        if (ev.type === "error") {
-          const uerr = toUpstreamError(ev);
-          if (!committed && FAILOVER_KINDS.has(uerr.kind)) {
-            _markFailure(acc.id, uerr);
-            lastErr = uerr;
-            failedBeforeCommit = true;
-            if (hasNext) {
-              log.warn(`账号「${acc.name || acc.id}」首字前异常（${uerr.kind}），自动切换下一候选账号：${uerr.message}`);
-            }
-            break;
-          }
-          if (!committed) _markFailure(acc.id, uerr);
-          yield {
-            type: "error",
-            message: uerr.displayMessage || uerr.message,
-            code: uerr.code ?? null,
-            kind: uerr.kind,
-            httpStatus: uerr.httpStatus,
-          };
-          return;
-        }
-
-        if (ev.type === "text" || ev.type === "reasoning") {
-          if (!committed) {
-            committed = true;
-            _markSuccess(acc.id);
-          }
-          yield ev;
-          continue;
-        }
-
-        if (ev.type === "meta") {
-          yield ev;
-          continue;
-        }
-
-        if (ev.type === "end") {
-          if (!committed) {
-            committed = true;
-            _markSuccess(acc.id);
-          }
-          yield ev;
-          return;
-        }
-      }
-
-      if (failedBeforeCommit) continue;
-      return;
-    } catch (err) {
-      if (signal?.aborted || err?.name === "AbortError") throw err;
-      const uerr = toUpstreamError(err);
-      if (!committed && FAILOVER_KINDS.has(uerr.kind)) {
-        _markFailure(acc.id, uerr);
-        lastErr = uerr;
-        if (hasNext) {
-          log.warn(`账号「${acc.name || acc.id}」建连失败（${uerr.kind}），自动切换下一候选账号：${uerr.message}`);
-        }
-        continue;
-      }
-      if (!committed) _markFailure(acc.id, uerr);
-      yield {
-        type: "error",
-        message: uerr.displayMessage || uerr.message,
-        code: uerr.code ?? null,
-        kind: uerr.kind,
-        httpStatus: uerr.httpStatus,
-      };
-      return;
-    }
+  const sessionManaged = Boolean(config.sessionReuse && sessionKey && promptPlan);
+  let releaseSession = null;
+  if (sessionManaged) {
+    releaseSession = await acquireConversationLock(sessionKey, { signal });
   }
 
-  yield {
-    type: "error",
-    message: lastErr?.displayMessage || lastErr?.message || "所有可用账号均调用失败",
-    code: lastErr?.code ?? null,
-    kind: lastErr?.kind || "upstream",
-    httpStatus: lastErr?.httpStatus || 502,
-  };
+  let previousRecord = null;
+  let prefixMatch = null;
+  let baseRebuildReason = "";
+  let finalCid = "";
+  let activeAccount = null;
+  let finalAccount = null;
+  let upstreamTouched = false;
+  let completed = false;
+  let reuseAttempted = false;
+  let lastErrKind = "";
+
+  try {
+    if (sessionManaged) {
+      try {
+        const pruned = pruneConversationRecords({
+          now: _now(),
+          ttlMs: config.sessionTtlMs,
+          max: config.sessionMax,
+          excludeKey: sessionKey,
+        });
+        for (const rec of pruned) cleanupConversation(rec.cid, rec.accountId);
+      } catch (e) {
+        log.debug?.("会话清理失败:", e.message);
+      }
+
+      previousRecord = getConversationRecord(sessionKey);
+      if (!allowSessionReuse) baseRebuildReason = "reuse_disabled";
+      else if (!previousRecord) baseRebuildReason = "no_session";
+      else if (!previousRecord.cid) baseRebuildReason = "missing_cid";
+      else if (config.sessionTtlMs > 0 && _now() - Number(previousRecord.updatedAt || 0) > config.sessionTtlMs) {
+        baseRebuildReason = "expired";
+      } else {
+        const matched = matchPromptPlan(promptPlan, previousRecord.prefixHashes);
+        if (!matched.ok) baseRebuildReason = matched.reason;
+        else if (!buildIncrementalPrompt(promptPlan, matched.sentInputCount)) baseRebuildReason = "empty_delta";
+        else prefixMatch = matched;
+      }
+    }
+
+    const candidates = account ? [account] : _getCandidates();
+    if (!candidates.length) {
+      const cooling = account ? getAccountCooldown(account.id) : getCooldownInfo();
+      if (cooling) {
+        const kind = cooling.kind || "risk";
+        const untilText = new Date(cooling.until).toLocaleTimeString("zh-CN", { hour12: false });
+        yield {
+          type: "error",
+          message: `账号${cooling.name ? `「${cooling.name}」` : ""}处于${kind === "risk" ? "风控验证" : "频控"}冷却中，预计 ${untilText} 后恢复；请勿反复请求`,
+          code: kind === "risk" ? 710022004 : 710022002,
+          kind,
+          httpStatus: kind === "risk" ? 503 : 429,
+        };
+      } else {
+        yield {
+          type: "error",
+          message: "没有可用账号，请先在管理台从豆包工作客户端读取登录态，或恢复已失效/耗尽账号",
+          code: "NO_ACCOUNT",
+          kind: "auth",
+          httpStatus: 503,
+        };
+      }
+      return;
+    }
+
+    let lastErr = null;
+    const upstreamModelKey = modelItemKey ?? modelKey;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const acc = candidates[i];
+      const hasNext = i < candidates.length - 1;
+      let committed = false;
+      let failedBeforeCommit = false;
+      activeAccount = acc;
+      let attemptCid = "";
+
+      let text = prompt;
+      let attemptConversationId = conversationId;
+      let attemptKeepConversation = keepConversation;
+      let useReuse = false;
+
+      if (sessionManaged) {
+        let rebuildReason = baseRebuildReason;
+        if (!rebuildReason) {
+          if (previousRecord.modelKey !== modelKey) rebuildReason = "model_changed";
+          else if (previousRecord.accountId !== acc.id) rebuildReason = "account_changed";
+        }
+        if (!rebuildReason) {
+          useReuse = true;
+          reuseAttempted = true;
+          text = buildIncrementalPrompt(promptPlan, prefixMatch.sentInputCount);
+          attemptConversationId = previousRecord.cid;
+        }
+        attemptKeepConversation = true;
+        traceUpdate({
+          sessionKey: sessionKey.length > 80 ? sessionKey.slice(0, 80) : sessionKey,
+          reuseHit: useReuse,
+          rebuildReason: useReuse ? null : rebuildReason,
+          reusedInputCount: useReuse ? prefixMatch.sentInputCount : 0,
+          deltaInputs: useReuse ? promptPlan.inputs.length - prefixMatch.sentInputCount : promptPlan.inputs.length,
+          fullPromptChars: prompt.length,
+          fullPromptTokensApprox: estimateTokens(prompt),
+          sentPromptChars: text.length,
+          sentPromptTokensApprox: estimateTokens(text),
+        });
+      }
+
+      try {
+        const stream = _streamCompletion({
+          text,
+          modelKey: upstreamModelKey,
+          reasoningEffort: effort,
+          itemId,
+          agentMode,
+          modeId,
+          conversationMode,
+          modelExtraParams,
+          memoryProfileKey,
+          conversationId: attemptConversationId,
+          keepConversation: attemptKeepConversation,
+          account: acc,
+          signal,
+        });
+
+        for await (const ev of stream) {
+          if (ev.conversationId) {
+            attemptCid = String(ev.conversationId);
+            upstreamTouched = true;
+          }
+          if (ev.type === "text" || ev.type === "reasoning" || ev.type === "meta" || ev.type === "end") {
+            upstreamTouched = true;
+          }
+
+          if (ev.type === "error") {
+            const uerr = toUpstreamError(ev);
+            lastErrKind = uerr.kind || "";
+            if (!committed && FAILOVER_KINDS.has(uerr.kind)) {
+              _markFailure(acc.id, uerr);
+              lastErr = uerr;
+              failedBeforeCommit = true;
+              if (hasNext) {
+                log.warn(`账号「${acc.name || acc.id}」首字前异常（${uerr.kind}），自动切换下一候选账号：${uerr.message}`);
+              }
+              break;
+            }
+            if (!committed) _markFailure(acc.id, uerr);
+            yield {
+              type: "error",
+              message: uerr.displayMessage || uerr.message,
+              code: uerr.code ?? null,
+              kind: uerr.kind,
+              httpStatus: uerr.httpStatus,
+            };
+            return;
+          }
+
+          if (ev.type === "text" || ev.type === "reasoning") {
+            if (!committed) {
+              committed = true;
+              _markSuccess(acc.id);
+            }
+            finalAccount = acc;
+            if (attemptCid) finalCid = attemptCid;
+            yield ev;
+            continue;
+          }
+
+          if (ev.type === "meta") {
+            finalAccount = acc;
+            if (attemptCid) finalCid = attemptCid;
+            yield ev;
+            continue;
+          }
+
+          if (ev.type === "end") {
+            if (!committed) {
+              committed = true;
+              _markSuccess(acc.id);
+            }
+            finalAccount = acc;
+            if (ev.conversationId) {
+              attemptCid = String(ev.conversationId);
+              finalCid = attemptCid;
+            } else if (attemptCid) {
+              finalCid = attemptCid;
+            }
+            completed = true;
+            yield ev;
+            return;
+          }
+        }
+
+        if (failedBeforeCommit) continue;
+        return;
+      } catch (err) {
+        if (signal?.aborted || err?.name === "AbortError") throw err;
+        const uerr = toUpstreamError(err);
+        lastErrKind = uerr.kind || "";
+        if (!committed && FAILOVER_KINDS.has(uerr.kind)) {
+          _markFailure(acc.id, uerr);
+          lastErr = uerr;
+          if (hasNext) {
+            log.warn(`账号「${acc.name || acc.id}」建连失败（${uerr.kind}），自动切换下一候选账号：${uerr.message}`);
+          }
+          continue;
+        }
+        if (!committed) _markFailure(acc.id, uerr);
+        yield {
+          type: "error",
+          message: uerr.displayMessage || uerr.message,
+          code: uerr.code ?? null,
+          kind: uerr.kind,
+          httpStatus: uerr.httpStatus,
+        };
+        return;
+      }
+    }
+
+    yield {
+      type: "error",
+      message: lastErr?.displayMessage || lastErr?.message || "所有可用账号均调用失败",
+      code: lastErr?.code ?? null,
+      kind: lastErr?.kind || "upstream",
+      httpStatus: lastErr?.httpStatus || 502,
+    };
+  } finally {
+    if (sessionManaged) {
+      try {
+        if (completed && finalCid) {
+          const now = _now();
+          const owner = finalAccount || activeAccount || account || null;
+          const sameCid = previousRecord?.cid === finalCid;
+          saveConversationRecord(sessionKey, {
+            cid: finalCid,
+            accountId: owner?.id || previousRecord?.accountId || "",
+            modelKey,
+            prefixHashes: promptPlan.hashes,
+            updatedAt: now,
+            createdAt: sameCid ? previousRecord.createdAt || now : now,
+          });
+          if (previousRecord?.cid && previousRecord.cid !== finalCid) {
+            cleanupConversation(previousRecord.cid, previousRecord.accountId);
+          }
+          const evicted = pruneConversationRecords({ now, ttlMs: 0, max: config.sessionMax, excludeKey: sessionKey });
+          for (const rec of evicted) cleanupConversation(rec.cid, rec.accountId);
+          traceUpdate({ conversationId: finalCid });
+        } else if (upstreamTouched) {
+          deleteConversationRecord(sessionKey);
+          cleanupConversation(
+            finalCid || previousRecord?.cid,
+            finalAccount?.id || activeAccount?.id || previousRecord?.accountId,
+          );
+          if (previousRecord?.cid && previousRecord.cid !== finalCid) {
+            cleanupConversation(previousRecord.cid, previousRecord.accountId);
+          }
+        } else if (reuseAttempted && lastErrKind && !["risk", "rate", "auth"].includes(lastErrKind)) {
+          // 复用请求首字前失败且不是账号级错误：怀疑 cid 失效，删除记录待下次全量重建
+          deleteConversationRecord(sessionKey);
+          if (previousRecord?.cid) cleanupConversation(previousRecord.cid, previousRecord.accountId);
+        }
+      } catch (e) {
+        log.warn("会话状态收尾失败:", e.message);
+      } finally {
+        try {
+          releaseSession?.();
+        } catch {}
+      }
+    }
+  }
 }
 
 /**

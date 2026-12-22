@@ -24,7 +24,7 @@
 | 3 | S03 | P0 | pi 会话 ID 发射探针（配置） | pi 配置 | 已完成 |
 | 4 | S04 | P0 | pi 思考档位配置（已完成） | pi 配置 | 已完成 |
 | 5 | S05 | P0 | pi 展示名配置（已完成） | pi 配置 | 已完成 |
-| 6 | S06 | P0 | 网关会话增量复用 | 代码+配置 | 待办 |
+| 6 | S06 | P0 | 网关会话增量复用 | 代码+配置 | 已完成 |
 | 7 | S07 | P0 | 轨迹 diff 与复用校验 | 代码+UI | 待办 |
 | 8 | S08 | P0 | 复用放量与 pi 实测观察 | 实测 | 待办 |
 | 9 | S09 | P1 | 确定性上下文裁剪 | 代码+配置 | 待办 |
@@ -131,7 +131,7 @@
 
 ## S06（P0）网关会话增量复用
 
-- [ ] 完成
+- [x] 完成
 - 目标：长对话 token O(n²)→O(n)；每轮少 2 次上游建/删会话请求。
 - 当前值：每轮 `messagesToPrompt(全量)` + 新建临时会话 + 结束自动删除；无会话存储。
 - 目标值：
@@ -144,12 +144,13 @@
 - 修改前后对比：20 轮工具对话累计 prompt 由 ~n²/2 → ~n；trace 可见 `reuseHit/rebuildReason`。
 - 验证方式：单测（前缀命中/错配重建/换模型重建/TTL/锁/非流式/工具轮增量）；S02 结论为前提；pi 实测 3 轮工具循环对比 trace 的 promptTokensApprox。
 - 回滚：`DOB_SESSION_REUSE=0` 立即回退全量无状态；或删除 commit。
+- 落地实现：新增 `src/store/conversations.js`（会话记录/键解析/锁/prune，含 `excludeKey` 防止当前会话被提前清理）；`src/translate/request.js` 新增 `buildPromptPlan` / `matchPromptPlan` / `buildIncrementalPrompt`（`messagesToPrompt` 输出保持不变）；`core.js` 实现会话托管、复用/重建决策、失败/中断失效清理、旧 cid 删除与 trace 字段；`openai-chat.js` 透传 `sessionKey`/`trace`，纠偏重试禁用复用；`anthropic.js`/`openai-responses.js` 透传；`server.js` 在无手动 `x-doubao-conversation-id` 时解析会话键；`config.js` 新增 3 个配置；README 补环境变量与用法；新增 `test/session-reuse.test.js` 13 例。
 - 实测观察记录：
-  - 测试条件：待填（pi 同一会话 10+ 轮工具循环；对照关闭复用跑同样任务）。
-  - 实际表现：待填（复用命中率、重建次数、回答是否串上下文）。
-  - 指标变化：待填（累计 prompt tokens、积分消耗、每轮耗时、上游请求数）。
-  - 异常情况：待填（cid 失效、上下文超限、并发串话）。
-  - 后续调整建议：待填（TTL/上限/键粒度调整）。
+  - 测试条件：① 单测：新增 `test/session-reuse.test.js` 13 例 + 原有 103 例，全量 **116/116 通过**（连续多次）；② 真实上游：2026-12-22 15:57~15:59，独立测试网关 `127.0.0.1:8789`（`DOB_DATA_DIR` 指向临时副本、`DOB_SESSION_REUSE=1`、`DOB_KEEPALIVE_MS=0`），账号 用户0612610995，模型 `person-deepseek-v4-1-flash-261017`（普通对话模式），非流式 4 轮，请求头 `x-session-affinity: s06-live-1797926277774`，轮间隔 3s，`reasoning_effort=low`。
+  - 实际表现：4 轮均 HTTP 200 且语义正确：`OK` →「青色蜻蜓」→ `OK` →「金色麋鹿」；trace 第 1 轮 `reuseHit=false/rebuildReason=no_session`，第 2~4 轮 `reuseHit=true/rebuildReason=null`、`reusedInputCount` 1→2→3、`deltaInputs=1`；四轮 `conversationId=38461506068875010` 不变；`conversations.json` 记录 `prefixCount=5`（system+4 输入）、`accountId` 绑定正确。
+  - 指标变化：每轮 `sentPromptChars/fullPromptChars`：16/16 → 13/49 → 16/79 → 15/106；`sentPromptTokensApprox/fullPromptTokensApprox`：13/13 → 13/36 → 13/58 → 15/79；耗时 4.63s / 3.77s / 3.37s / 3.46s；维护成本按 O(n)→O(1) 增量走。
+  - 异常情况：无 710022004/710022002，账号无冷却；注意：① pi 的 `prompt_cache_key` 会被截到 64 字符，会话键优先用请求头；② 工具纠偏重试强制 `allowSessionReuse=false` 全量重建并清理旧 cid，避免把全量 prompt 追加进旧会话；③ 流式纠偏重试后响应头 `x-doubao-conversation-id` 可能仍是首次尝试的 cid（自动复用客户端不依赖该头，pi 用 session_id）；④ 显式 `x-doubao-conversation-id` 手动复用路径保持旧行为，不启用自动复用；⑤ 复用中失败/中断会删除记录并清理上游 cid，避免脏上下文。
+  - 后续调整建议：生产网关已重启加载代码但 `DOB_SESSION_REUSE` 保持默认 `false`（后台任务 `Szk4qL`，HTTP 200；账号 requests 保持 22、状态 ok）；测试网关已停、临时数据目录与会话已删除（上游测试会话 `batch_delete` 成功）；S07 可直接基于 trace 的 `sessionKey/reuseHit/rebuildReason/deltaInputs` 做跨轮 diff/UI；S08 观察 1~2 天无异常后再开启 `DOB_SESSION_REUSE=true`，并跑 pi 真实工具循环对照。
 
 ## S07（P0）轨迹 diff 与复用校验
 

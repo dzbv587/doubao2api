@@ -100,6 +100,13 @@ const cfg = {
   // 轻量请求轨迹：内存环形缓冲保留最近 N 条请求摘要（不含正文/Cookie/Key），0 关闭
   traceBufferSize: parseIntOpt(process.env.DOB_TRACE_SIZE, fileCfg.traceBufferSize, 50, { min: 0 }),
 
+  // 会话增量复用（S06）：同会话后续轮只发新增的 user/tool 消息，依赖豆包服务端按 cid 保留的上下文
+  sessionReuse: parseBool(process.env.DOB_SESSION_REUSE, fileCfg.sessionReuse ?? false),
+  // 会话空闲过期时长（默认 30 分钟，0 = 不过期）
+  sessionTtlMs: parseIntOpt(process.env.DOB_SESSION_TTL_MS, fileCfg.sessionTtlMs, 30 * 60 * 1000, { min: 0 }),
+  // 最多保留的会话数量（超出后淘汰最久未用的会话）
+  sessionMax: parseIntOpt(process.env.DOB_SESSION_MAX, fileCfg.sessionMax, 20, { min: 1 }),
+
   logLevel: process.env.DOB_LOG_LEVEL || fileCfg.logLevel || "info",
 
   dataDir: DATA_DIR,

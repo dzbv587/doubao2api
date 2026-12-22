@@ -48,6 +48,7 @@ import { makeModelList, makeError } from "./translate/response.js";
 import { handleChatCompletions } from "./protocols/openai-chat.js";
 import { handleResponses } from "./protocols/openai-responses.js";
 import { handleAnthropicMessages } from "./protocols/anthropic.js";
+import { resolveSessionKey } from "./store/conversations.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, "..", "public");
@@ -203,7 +204,18 @@ async function handleProtocol(req, res, kind) {
   const conversationId = isNewReusable ? "" : rawCidHeader;
   const keepConversation = Boolean(conversationId) || isNewReusable || ["1", "true", "yes"].includes(keepHeader);
 
-  const protoOpts = { signal: abort.signal, conversationId, keepConversation, trace };
+  // 自动会话复用（S06）：仅在未显式使用 x-doubao-conversation-id 时启用
+  let sessionKey = "";
+  if (!rawCidHeader) {
+    const resolvedSession = resolveSessionKey({ headers: req.headers, payload, apiKey: auth.plain });
+    sessionKey = resolvedSession.key;
+    trace.update({
+      sessionKey: sessionKey.length > 80 ? sessionKey.slice(0, 80) : sessionKey,
+      sessionKeySource: resolvedSession.source,
+    });
+  }
+
+  const protoOpts = { signal: abort.signal, conversationId, keepConversation, trace, sessionKey };
 
   let result;
   try {

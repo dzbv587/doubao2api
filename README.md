@@ -63,6 +63,8 @@ doubao2api（/v1/chat/completions · /v1/responses · /v1/messages）
 
 > **服务端会话复用（可选）**：在请求头携带 `x-doubao-conversation-id: new`（创建可复用会话）或传入响应头返回的 `x-doubao-conversation-id: <cid>` 即可在豆包服务端延续多轮上下文；复用模式下会自动跳过临时会话删除。
 >
+> **会话增量复用（S06，默认关闭）**：设置 `DOB_SESSION_REUSE=true` 后，网关会按会话键（优先 `x-session-affinity` / `session_id` 请求头，其次 body `prompt_cache_key`，最后按 `sha256(API Key + model + 首条 user + system)` 指纹）记录上游 `conversation_id` 与已发送消息哈希；后续轮只把新增的 user/tool 消息发给同一上游会话，避免每轮重复发送全部历史。前缀不一致、换模型、换账号或空闲超过 `DOB_SESSION_TTL_MS` 时自动全量重建并清理旧上游会话；轨迹里可看 `reuseHit` / `rebuildReason` / `sentPromptTokensApprox`。pi 侧在 `models.json` 各模型 `compat` 加 `{"sendSessionAffinityHeaders":true,"sessionAffinityFormat":"openai","promptCacheKeyMode":"enabled"}` 即可稳定发送会话标识。
+>
 > **工具调用（Tools / Function Calling）**：三套协议均已支持 `tools` / `tool_choice` 及多轮 `tool_calls` / `tool_use` / `function_call` 闭环（网关通过 Prompt 协议注入与防泄漏流式解析适配）。推荐搭配 `doubao-fast`、`doubao-expert` 或 `person-kimi-k3-1-pro-261111` 使用（工作模式 `agent_mode=1` 下 DeepSeek / GLM 受上游内置办公人设影响，工具触发率较低）。
 
 ---
@@ -208,6 +210,9 @@ curl http://127.0.0.1:8787/v1/responses \
 | `DOB_TOOL_NUDGE_RETRY` | `true` | 模型首段正文声称工具接口异常/格式错误却未调用工具时，抑制该段并按纠偏提示重试一次 |
 | `DOB_THIRD_PARTY_NORMAL_CHAT` | `true` | 第三方 `person-*` 模型默认走普通对话模式，避开豆包工作自带插件/工具提示干扰本地工具调用；设 `0` 回退工作模式 |
 | `DOB_TRACE_SIZE` | `50` | 内存中保留的最近请求轨迹条数（仅摘要，不含正文与凭据；`0` 关闭） |
+| `DOB_SESSION_REUSE` | `false` | 会话增量复用：同会话后续轮只发新增 user/tool 消息（需客户端稳定携带会话标识；默认关闭，验证后再开） |
+| `DOB_SESSION_TTL_MS` | `1800000` | 会话复用记录空闲过期时长（毫秒，`0` 关闭过期）；过期后下一轮全量重建并删旧上游会话 |
+| `DOB_SESSION_MAX` | `20` | 最多保留的会话复用记录条数，超出后淘汰最久未用的会话并清理其上游会话 |
 | `DOB_TIMEOUT_MS` | `300000` | 单次上游请求超时（毫秒） |
 | `DOB_KEEPALIVE_MS` | `1800000` | 豆包登录态保活探测间隔（毫秒，`0` 关闭） |
 | `DOB_LOG_LEVEL` | `info` | 日志级别：`debug` / `info` / `warn` / `error` |
@@ -238,7 +243,7 @@ doubao2api/
 │   ├── server.js             HTTP 路由、鉴权与静态托管
 │   ├── config.js             环境变量与运行配置加载
 │   ├── auth/                 管理台会话、客户端登录态导入、CookieJar
-│   ├── store/                原子 JSON 存储（用户、账号池、API Key）
+│   ├── store/                原子 JSON 存储（用户、账号池、API Key、会话复用状态）
 │   ├── protocols/            OpenAI Chat / Responses / Anthropic 协议适配与切号
 │   ├── upstream/             上游客户端、错误分类、并发信号量、SSE 解析与模型路由
 │   └── translate/            请求拍平与响应/Token 估算构造

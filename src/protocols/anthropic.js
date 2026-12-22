@@ -19,7 +19,7 @@ function errResp(message, { status = 400, type = "invalid_request_error" } = {})
 
 export async function handleAnthropicMessages(
   payload,
-  { signal, conversationId = "", keepConversation = false, _run = run } = {},
+  { signal, conversationId = "", keepConversation = false, trace = null, sessionKey = "", _run = run } = {},
 ) {
   const { model, messages, system, stream = false } = payload || {};
   if (!Array.isArray(messages) || !messages.length) {
@@ -50,7 +50,7 @@ export async function handleAnthropicMessages(
   const modelName = model || norm.modelKey;
   const inputTokens = estimateTokens(norm.prompt);
 
-  let events = _run({ ...norm, conversationId, keepConversation, signal });
+  let events = _run({ ...norm, conversationId, keepConversation, signal, sessionKey, trace });
   let resolvedCid = conversationId || "";
 
   if (stream) {

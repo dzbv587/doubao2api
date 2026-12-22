@@ -33,7 +33,7 @@ function toResponsesUsage(promptText, completionText) {
 
 export async function handleResponses(
   payload,
-  { signal, conversationId = "", keepConversation = false, _run = run } = {},
+  { signal, conversationId = "", keepConversation = false, trace = null, sessionKey = "", _run = run } = {},
 ) {
   const { model, input, instructions, stream = false } = payload || {};
   if (!input) return { error: errResp("input 不能为空") };
@@ -67,7 +67,7 @@ export async function handleResponses(
   const modelName = model || norm.modelKey;
   const inputTokens = estimateTokens(norm.prompt);
 
-  let events = _run({ ...norm, conversationId, keepConversation, signal });
+  let events = _run({ ...norm, conversationId, keepConversation, signal, sessionKey, trace });
   let resolvedCid = conversationId || "";
 
   const baseResponse = (status, output, usage) => ({
