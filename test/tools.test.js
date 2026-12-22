@@ -138,6 +138,32 @@ test("parseToolCallsFromText: 漏写闭合标签也能在 flush 时恢复", () =
   assert.match(res.toolCalls[0].id, /^toolu_/);
 });
 
+test("parseToolCallsFromText: 容忍尾部多余花括号与字符串内花括号", () => {
+  // 模型多发了一个闭合花括号（实际 12-22 遇到的坏输出）
+  const bad =
+    "要做这个分析，我先拿到当前目录递归文件 + 修改时间清单。\n\n" +
+    '<tool_call>{"name":"bash","arguments":{"command":"find . -type f -printf \'%TY-%Tm-%Td %TH:%TM:%TS %p\\n\' | sort -r","timeout":30}}}</tool_call>';
+  const res = parseToolCallsFromText(bad, { allowedNames: ["bash", "read"] });
+  assert.equal(res.toolCalls.length, 1);
+  assert.equal(res.toolCalls[0].name, "bash");
+  assert.match(res.toolCalls[0].arguments.command, /^find \. -type f/);
+  assert.equal(res.toolCalls[0].arguments.timeout, 30);
+  assert.equal(res.text, "要做这个分析，我先拿到当前目录递归文件 + 修改时间清单。");
+
+  // 字符串参数里的花括号不影响括号配对，尾部多余字符也容忍
+  const withBraces =
+    '<tool_call>{"name":"bash","arguments":{"command":"awk \'{print $1}\' file","timeout":10}}}</tool_call>';
+  const res2 = parseToolCallsFromText(withBraces, { allowedNames: ["bash"] });
+  assert.equal(res2.toolCalls.length, 1);
+  assert.equal(res2.toolCalls[0].arguments.command, "awk '{print $1}' file");
+
+  // 真正非法的 JSON 仍回退为正文，不吞字
+  const invalid = '<tool_call>not json at all</tool_call>';
+  const res3 = parseToolCallsFromText(invalid, { allowedNames: ["bash"] });
+  assert.equal(res3.toolCalls.length, 0);
+  assert.equal(res3.text, invalid);
+});
+
 // ============================================================
 // 3. 三协议历史工具消息拍平
 // ============================================================

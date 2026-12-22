@@ -301,6 +301,39 @@ export function formatToolCallTag(name, args) {
   return `${OPEN_TAG}${JSON.stringify({ name, arguments: argObj })}${CLOSE_TAG}`;
 }
 
+/** 从字符串中提取第一个括号配对的 JSON 对象（忽略字符串内的花括号），容忍尾部多余字符 */
+function extractFirstJsonObject(s) {
+  const start = s.indexOf("{");
+  if (start < 0) return null;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = start; i < s.length; i++) {
+    const ch = s[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+    } else if (ch === "{") {
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        try {
+          return JSON.parse(s.slice(start, i + 1));
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 /** 尝试解析 <tool_call>...</tool_call> 内部的 JSON */
 function parseToolCallBody(raw, allowedNames, idPrefix) {
   let s = String(raw || "").trim();
@@ -313,7 +346,8 @@ function parseToolCallBody(raw, allowedNames, idPrefix) {
   try {
     obj = JSON.parse(s);
   } catch {
-    return null;
+    // 容错：模型偶发多写闭合花括号（如 ..."timeout":30}}}）或标签内夹带多余文本，提取首个配对对象即可
+    obj = extractFirstJsonObject(s);
   }
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
 
