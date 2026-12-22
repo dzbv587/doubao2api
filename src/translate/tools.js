@@ -88,18 +88,26 @@ export function buildToolsSystemPrompt(tools, toolChoice) {
     "[外部工具调用协议]",
     "客户端为你提供以下外部函数。若需要调用工具，必须严格使用如下格式输出调用请求（支持连续输出多个标签）：",
     '<tool_call>{"name":"函数名","arguments":{"参数名":"参数值"}}</tool_call>',
-    "格式要求：",
-    "1. 标签内必须是合法 JSON，包含 name（字符串）和 arguments（JSON 对象）两个字段；",
+    "格式要求（必须全部满足）：",
+    "1. 标签内必须是严格合法的 JSON，包含 name（字符串）和 arguments（JSON 对象）两个字段；",
     "2. 调用工具时直接输出 <tool_call>...</tool_call>，不要用 Markdown 代码块包裹，不要伪造工具执行结果；",
-    "3. 收到 [工具返回 ...] 后，再结合返回内容回答用户或继续调用其他工具。",
+    "3. 严格 JSON 转义：JSON 字符串里的反斜杠必须双写，例如 shell 的 \\; 要写成 \\\\;，正则 \\d 要写成 \\\\d；双引号必须写成 \\\"；",
+    "4. 花括号必须严格配对，arguments 对象结束后只保留一个 } 闭合外层对象，禁止多写或漏写括号；字符串内不得出现裸换行；",
+    "5. 收到 [工具返回 ...] 后，再结合返回内容回答用户或继续调用其他工具。",
+    "",
+    "正确示例：",
+    '<tool_call>{"name":"bash","arguments":{"command":"grep -n \\"foo\\" a.txt | sort","timeout":30}}</tool_call>',
+    '<tool_call>{"name":"bash","arguments":{"command":"find . -type f -exec stat --printf \'%y %n\\\\n\' {} \\\\; | sort -k1,1r","timeout":30}}</tool_call>',
+    "错误示例（禁止，含非法转义 \\; 和多写的闭合花括号）：",
+    '<tool_call>{"name":"bash","arguments":{"command":"find . -exec ls \\;","timeout":30}}}</tool_call>',
   ];
 
   if (choice.mode === "required") {
-    lines.push("4. 本轮必须至少调用一个已声明的外部工具，不要省略工具调用。");
+    lines.push("6. 本轮必须至少调用一个已声明的外部工具，不要省略工具调用。");
   } else if (choice.mode === "specific" && choice.name) {
-    lines.push(`4. 本轮必须调用外部工具 "${choice.name}"。`);
+    lines.push(`6. 本轮必须调用外部工具 "${choice.name}"。`);
   } else {
-    lines.push("4. 仅在确实需要外部工具时输出 <tool_call>；若无需调用工具，直接正常文本作答，不要输出该标签。");
+    lines.push("6. 仅在确实需要外部工具时输出 <tool_call>；若无需调用工具，直接正常文本作答，不要输出该标签。");
   }
 
   lines.push("", "可用工具列表：");
@@ -392,10 +400,10 @@ function repairJsonStringEscapes(s) {
   return out;
 }
 
-/** 尝试解析 <tool_call>...</tool_call> 内部的 JSON */
+/** 尝试解析 <tool_call>...</tool_call> 内部的 JSON，返回 { ok, call } 或 { ok:false, reason } */
 function parseToolCallBody(raw, allowedNames, idPrefix) {
   let s = String(raw || "").trim();
-  if (!s) return null;
+  if (!s) return { ok: false, reason: "empty" };
   // 容错：部分模型偶尔会套一层 ```json ... ```
   const fence = s.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   if (fence) s = fence[1].trim();
@@ -408,16 +416,18 @@ function parseToolCallBody(raw, allowedNames, idPrefix) {
     // 容错：模型偶发多写闭合花括号（如 ..."timeout":30}}}）或标签内夹带多余文本，提取首个配对对象即可
     obj = extractFirstJsonObject(repaired);
   }
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return { ok: false, reason: "invalid_json" };
 
   const name = typeof obj.name === "string" ? obj.name.trim() : "";
-  if (!name) return null;
-  if (allowedNames && allowedNames.size > 0 && !allowedNames.has(name)) return null;
+  if (!name) return { ok: false, reason: "missing_name" };
+  if (allowedNames && allowedNames.size > 0 && !allowedNames.has(name)) {
+    return { ok: false, reason: "unknown_tool" };
+  }
 
   let args = obj.arguments ?? obj.parameters ?? obj.input ?? {};
   if (typeof args === "string") {
     try {
-      const parsed = JSON.parse(args);
+      const parsed = JSON.parse(repairJsonStringEscapes(args));
       args = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
     } catch {
       args = {};
@@ -428,11 +438,38 @@ function parseToolCallBody(raw, allowedNames, idPrefix) {
   }
 
   return {
-    id: newToolCallId(idPrefix),
-    name,
-    arguments: args,
-    argumentsJson: JSON.stringify(args),
+    ok: true,
+    call: {
+      id: newToolCallId(idPrefix),
+      name,
+      arguments: args,
+      argumentsJson: JSON.stringify(args),
+    },
   };
+}
+
+const MALFORMED_REASON_TEXT = {
+  empty: "标签内容为空",
+  invalid_json: "参数不是合法 JSON（常见原因：非法反斜杠转义、多写/漏写花括号、引号未转义）",
+  missing_name: "缺少有效的 name 字段",
+  unknown_tool: "name 不在声明的可用工具列表中",
+};
+
+/** 构造“上一条 tool_call 非法”时的纠正重试提示词（追加在原始 prompt 末尾） */
+export function buildToolCallCorrectionPrompt(
+  basePrompt,
+  { reason = "invalid_json", allowedNames = [] } = {},
+) {
+  const detail = MALFORMED_REASON_TEXT[reason] || MALFORMED_REASON_TEXT.invalid_json;
+  const names = Array.isArray(allowedNames) && allowedNames.length ? `可用工具：${allowedNames.join("、")}。` : "";
+  return (
+    `${basePrompt}\n\n[工具调用格式纠错]\n` +
+    `你上一条输出中的 <tool_call> 无法解析（${detail}）。${names}\n` +
+    `请重新输出格式完全正确的 <tool_call>{"name":"工具名","arguments":{...}}</tool_call>；` +
+    `只输出需要调用工具时的标签（或正常回答正文），不要解释、不要用 Markdown 代码块包裹、不要复述上一条错误内容。\n` +
+    `必须使用严格 JSON：字符串里的反斜杠双写（例如 shell 的 \\; 要写成 \\\\;），双引号写成 \\\"，` +
+    `花括号严格配对且只保留必要的闭合括号，字符串内不要出现裸换行。`
+  );
 }
 
 /** 计算 buffer 尾部与 target 前缀的最大重叠长度（避免流式泄漏半截 "<tool_call>"） */
@@ -481,12 +518,17 @@ export function createToolStreamParser({ allowedNames = null, idPrefix = "call" 
       buffer = buffer.slice(endIdx + CLOSE_TAG.length);
       state = "text";
 
-      const call = parseToolCallBody(rawBody, allowed, idPrefix);
-      if (call) {
-        events.push({ type: "tool_call", call });
+      const parsed = parseToolCallBody(rawBody, allowed, idPrefix);
+      if (parsed.ok) {
+        events.push({ type: "tool_call", call: parsed.call });
       } else {
-        // 非法或未声明的工具调用，原样回退为正文避免吞字
-        events.push({ type: "text", text: `${OPEN_TAG}${rawBody}${CLOSE_TAG}` });
+        // 非法或未声明的工具调用：发出 malformed 事件交由协议层决定纠正重试或回退正文
+        events.push({
+          type: "malformed_tool_call",
+          raw: `${OPEN_TAG}${rawBody}${CLOSE_TAG}`,
+          body: rawBody,
+          reason: parsed.reason || "invalid_json",
+        });
       }
     }
   }
@@ -504,9 +546,16 @@ export function createToolStreamParser({ allowedNames = null, idPrefix = "call" 
       if (!buffer) return events;
       if (state === "in_tag") {
         // 容错：若模型漏写闭合标签 </tool_call>，仍尝试解析
-        const call = parseToolCallBody(buffer, allowed, idPrefix);
-        if (call) events.push({ type: "tool_call", call });
-        else events.push({ type: "text", text: `${OPEN_TAG}${buffer}` });
+        const parsed = parseToolCallBody(buffer, allowed, idPrefix);
+        if (parsed.ok) events.push({ type: "tool_call", call: parsed.call });
+        else {
+          events.push({
+            type: "malformed_tool_call",
+            raw: `${OPEN_TAG}${buffer}`,
+            body: buffer,
+            reason: parsed.reason || "invalid_json",
+          });
+        }
       } else {
         events.push({ type: "text", text: buffer });
       }
@@ -523,12 +572,18 @@ export function parseToolCallsFromText(text, { allowedNames = null, idPrefix = "
   const events = [...parser.feed(String(text || "")), ...parser.flush()];
   let content = "";
   const toolCalls = [];
+  const malformedToolCalls = [];
   for (const ev of events) {
     if (ev.type === "text") content += ev.text;
     else if (ev.type === "tool_call") toolCalls.push(ev.call);
+    else if (ev.type === "malformed_tool_call") {
+      malformedToolCalls.push({ raw: ev.raw, body: ev.body, reason: ev.reason });
+      content += ev.raw || "";
+    }
   }
   return {
     text: toolCalls.length ? content.trim() : content,
     toolCalls,
+    malformedToolCalls,
   };
 }

@@ -17,6 +17,7 @@ import {
   parseToolCallsFromText,
   looksLikeToolCallFailure,
   couldBeToolCallFailurePrefix,
+  buildToolCallCorrectionPrompt,
 } from "../translate/tools.js";
 
 export async function handleChatCompletions(
@@ -172,6 +173,20 @@ export async function handleChatCompletions(
                   yield* emitText(buffered);
                 }
                 yield* emitToolCall(item.call);
+              } else if (item.type === "malformed_tool_call") {
+                if (nudgeEnabled && !nudgeUsed) {
+                  retryRequested = true;
+                  retryReason = `malformed_tool_call:${item.reason || "invalid_json"}`;
+                  return;
+                }
+                // 无重试机会时降级：把原标签作为正文回退，避免吞字
+                preflightActive = false;
+                if (preflightBuffer) {
+                  const buffered = preflightBuffer;
+                  preflightBuffer = "";
+                  yield* emitText(buffered);
+                }
+                yield* emitText(item.raw || "");
               } else if (item.type === "text") {
                 const text = item.text || "";
                 if (!text) continue;
@@ -245,12 +260,23 @@ export async function handleChatCompletions(
           if (retryRequested) {
             nudgeUsed = true;
             traceUpdate({ toolNudgeRetry: true, toolNudgeReason: retryReason });
-            log.warn("工具调用兜底重试：首段正文疑似声称工具接口异常，按纠偏提示重试一次");
+            const malformed = retryReason.startsWith("malformed_tool_call:");
+            if (malformed) {
+              log.warn(`工具调用兜底重试：tool_call 参数非法（${retryReason}），按格式纠错提示重试一次`);
+            } else {
+              log.warn("工具调用兜底重试：首段正文疑似声称工具接口异常，按纠偏提示重试一次");
+            }
             const retryCid = sessionMode ? "" : retryConversationId(resolvedCid);
             if (sessionMode) resolvedCid = "";
+            const retryPrompt = malformed
+              ? buildToolCallCorrectionPrompt(norm.prompt, {
+                  reason: retryReason.slice("malformed_tool_call:".length),
+                  allowedNames: norm.allowedToolNames,
+                })
+              : buildNudgedPrompt(norm.prompt);
             currentEvents = _run({
               ...norm,
-              prompt: buildNudgedPrompt(norm.prompt),
+              prompt: retryPrompt,
               conversationId: retryCid,
               keepConversation: sessionMode ? true : keepConversation,
               signal,
@@ -291,17 +317,18 @@ export async function handleChatCompletions(
   let reasoningParts = [];
   let finishReason = "stop";
   let nudgeUsed = false;
+  let retryPrompt = null;
   let content = "";
   let toolCalls = [];
 
   while (true) {
     let attemptEvents = events;
-    if (nudgeUsed) {
+    if (retryPrompt) {
       const retryCid = sessionMode ? "" : retryConversationId(resolvedCid);
       if (sessionMode) resolvedCid = "";
       attemptEvents = _run({
         ...norm,
-        prompt: buildNudgedPrompt(norm.prompt),
+        prompt: retryPrompt,
         conversationId: retryCid,
         keepConversation: sessionMode ? true : keepConversation,
         signal,
@@ -323,19 +350,33 @@ export async function handleChatCompletions(
       } else if (ev.type === "end") finishReason = ev.reason || "stop";
     }
 
+    let malformed = [];
     if (toolsEnabled) {
       const parsed = parseToolCallsFromText(rawContent, { allowedNames: norm.allowedToolNames, idPrefix: "call" });
       content = parsed.text;
       toolCalls = parsed.toolCalls;
+      malformed = parsed.malformedToolCalls || [];
     } else {
       content = rawContent;
       toolCalls = [];
     }
 
+    if (nudgeEnabled && !nudgeUsed && malformed.length > 0) {
+      nudgeUsed = true;
+      const reason = `malformed_tool_call:${malformed[0].reason || "invalid_json"}`;
+      traceUpdate({ toolNudgeRetry: true, toolNudgeReason: reason });
+      log.warn(`工具调用兜底重试：tool_call 参数非法（${reason}），按格式纠错提示重试一次`);
+      retryPrompt = buildToolCallCorrectionPrompt(norm.prompt, {
+        reason: malformed[0].reason || "invalid_json",
+        allowedNames: norm.allowedToolNames,
+      });
+      continue;
+    }
     if (nudgeEnabled && !nudgeUsed && toolCalls.length === 0 && looksLikeToolCallFailure(content)) {
       nudgeUsed = true;
       traceUpdate({ toolNudgeRetry: true, toolNudgeReason: "tool_call_failure_text" });
       log.warn("工具调用兜底重试：正文疑似声称工具接口异常，按纠偏提示重试一次");
+      retryPrompt = buildNudgedPrompt(norm.prompt);
       continue;
     }
     break;

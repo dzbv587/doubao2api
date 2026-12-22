@@ -7,9 +7,14 @@
  */
 import { randomBytes } from "node:crypto";
 import { config } from "../config.js";
+import { log } from "../logger.js";
 import { normalize, run, anthropicToMessages, peekConversationMeta } from "./core.js";
 import { estimateTokens } from "../translate/response.js";
-import { createToolStreamParser, parseToolCallsFromText } from "../translate/tools.js";
+import {
+  buildToolCallCorrectionPrompt,
+  createToolStreamParser,
+  parseToolCallsFromText,
+} from "../translate/tools.js";
 
 const mid = () => `msg_${randomBytes(16).toString("hex")}`;
 
@@ -49,6 +54,14 @@ export async function handleAnthropicMessages(
   const id = mid();
   const modelName = model || norm.modelKey;
   const inputTokens = estimateTokens(norm.prompt);
+  const traceUpdate = (patch) => {
+    try {
+      trace?.update?.(patch);
+    } catch {}
+  };
+  const nudgeEnabled = Boolean(config.toolNudgeRetry && norm.toolsEnabled);
+  const sessionMode = Boolean(config.sessionReuse && sessionKey);
+  const retryConversationId = (cid) => (keepConversation ? cid || conversationId || "" : conversationId);
 
   let events = _run({ ...norm, conversationId, keepConversation, signal, sessionKey, trace });
   let resolvedCid = conversationId || "";
@@ -116,14 +129,28 @@ export async function handleAnthropicMessages(
 
         // 工具模式：动态管理 text 与 tool_use content_block 序号
         yield send("ping", {});
-        const toolParser = createToolStreamParser({ allowedNames: norm.allowedToolNames, idPrefix: "toolu" });
+        let toolParser = createToolStreamParser({ allowedNames: norm.allowedToolNames, idPrefix: "toolu" });
         let rawText = "";
         let nextIndex = 0;
         let openTextIndex = -1;
         let toolCount = 0;
+        let nudgeUsed = false;
+        let retryRequested = false;
+        let retryReason = "";
+        let retryPrompt = null;
 
         function* emitParsed(items) {
-          for (const item of items) {
+          for (const rawItem of items) {
+            let item = rawItem;
+            if (item.type === "malformed_tool_call") {
+              if (nudgeEnabled && !nudgeUsed) {
+                retryRequested = true;
+                retryReason = `malformed_tool_call:${item.reason || "invalid_json"}`;
+                return;
+              }
+              // 无重试机会时降级为正文
+              item = { type: "text", text: item.raw || "" };
+            }
             if (item.type === "text") {
               if (openTextIndex < 0 && !item.text.trim()) continue;
               if (openTextIndex < 0) {
@@ -162,19 +189,58 @@ export async function handleAnthropicMessages(
           }
         }
 
-        for await (const ev of events) {
-          if (ev.type === "text") {
-            rawText += ev.text;
-            yield* emitParsed(toolParser.feed(ev.text));
-          } else if (ev.type === "error") {
-            yield send("error", {
-              error: {
-                type: ev.kind === "rate" ? "rate_limit_error" : ev.kind === "auth" ? "authentication_error" : "api_error",
-                message: ev.message,
-              },
+        let attemptEvents = events;
+        while (true) {
+          retryRequested = false;
+          retryReason = "";
+          if (retryPrompt) {
+            const retryCid = sessionMode ? "" : retryConversationId(resolvedCid);
+            if (sessionMode) resolvedCid = "";
+            attemptEvents = _run({
+              ...norm,
+              prompt: retryPrompt,
+              conversationId: retryCid,
+              keepConversation: sessionMode ? true : keepConversation,
+              signal,
+              sessionKey,
+              trace,
+              allowSessionReuse: false,
             });
-            return;
+            retryPrompt = null;
+            toolParser = createToolStreamParser({ allowedNames: norm.allowedToolNames, idPrefix: "toolu" });
           }
+          for await (const ev of attemptEvents) {
+            if (ev.conversationId && !resolvedCid) resolvedCid = String(ev.conversationId);
+            if (ev.type === "text") {
+              rawText += ev.text;
+              yield* emitParsed(toolParser.feed(ev.text));
+              if (retryRequested) break;
+            } else if (ev.type === "error") {
+              yield send("error", {
+                error: {
+                  type: ev.kind === "rate" ? "rate_limit_error" : ev.kind === "auth" ? "authentication_error" : "api_error",
+                  message: ev.message,
+                },
+              });
+              return;
+            }
+          }
+          if (retryRequested && !nudgeUsed) {
+            if (openTextIndex >= 0) {
+              yield send("content_block_stop", { index: openTextIndex });
+              openTextIndex = -1;
+            }
+            nudgeUsed = true;
+            traceUpdate({ toolNudgeRetry: true, toolNudgeReason: retryReason });
+            const detail = retryReason.slice("malformed_tool_call:".length) || "invalid_json";
+            log.warn(`工具调用兜底重试：tool_call 参数非法（${retryReason}），按格式纠错提示重试一次`);
+            retryPrompt = buildToolCallCorrectionPrompt(norm.prompt, {
+              reason: detail,
+              allowedNames: norm.allowedToolNames,
+            });
+            continue;
+          }
+          break;
         }
 
         yield* emitParsed(toolParser.flush());
@@ -195,16 +261,54 @@ export async function handleAnthropicMessages(
   }
 
   let rawContent = "";
-  for await (const ev of events) {
-    if (ev.conversationId && !resolvedCid) resolvedCid = String(ev.conversationId);
-    if (ev.type === "text") rawContent += ev.text;
-    else if (ev.type === "error") return { error: errResp(ev.message, { status: ev.httpStatus || 502, type: "api_error" }) };
+  let retryPrompt = null;
+  let nudgeUsed = false;
+  let parsedResult = null;
+  while (true) {
+    let attemptEvents = events;
+    if (retryPrompt) {
+      const retryCid = sessionMode ? "" : retryConversationId(resolvedCid);
+      if (sessionMode) resolvedCid = "";
+      attemptEvents = _run({
+        ...norm,
+        prompt: retryPrompt,
+        conversationId: retryCid,
+        keepConversation: sessionMode ? true : keepConversation,
+        signal,
+        sessionKey,
+        trace,
+        allowSessionReuse: false,
+      });
+      retryPrompt = null;
+    }
+    rawContent = "";
+    for await (const ev of attemptEvents) {
+      if (ev.conversationId && !resolvedCid) resolvedCid = String(ev.conversationId);
+      if (ev.type === "text") rawContent += ev.text;
+      else if (ev.type === "error") return { error: errResp(ev.message, { status: ev.httpStatus || 502, type: "api_error" }) };
+    }
+    parsedResult = norm.toolsEnabled
+      ? parseToolCallsFromText(rawContent, { allowedNames: norm.allowedToolNames, idPrefix: "toolu" })
+      : null;
+    const malformed = parsedResult?.malformedToolCalls || [];
+    if (nudgeEnabled && !nudgeUsed && malformed.length > 0) {
+      nudgeUsed = true;
+      const reason = `malformed_tool_call:${malformed[0].reason || "invalid_json"}`;
+      traceUpdate({ toolNudgeRetry: true, toolNudgeReason: reason });
+      log.warn(`工具调用兜底重试：tool_call 参数非法（${reason}），按格式纠错提示重试一次`);
+      retryPrompt = buildToolCallCorrectionPrompt(norm.prompt, {
+        reason: malformed[0].reason || "invalid_json",
+        allowedNames: norm.allowedToolNames,
+      });
+      continue;
+    }
+    break;
   }
 
   const contentBlocks = [];
   let stopReason = "end_turn";
   if (norm.toolsEnabled) {
-    const parsed = parseToolCallsFromText(rawContent, { allowedNames: norm.allowedToolNames, idPrefix: "toolu" });
+    const parsed = parsedResult;
     if (parsed.text) contentBlocks.push({ type: "text", text: parsed.text });
     for (const tc of parsed.toolCalls) {
       contentBlocks.push({

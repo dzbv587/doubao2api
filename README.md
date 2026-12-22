@@ -207,7 +207,7 @@ curl http://127.0.0.1:8787/v1/responses \
 | `DOB_REQUEST_JITTER_MS` | `800` | 叠加在请求间隔上的随机抖动上限 |
 | `DOB_FIRST_TOKEN_TIMEOUT_MS` | `120000` | 等待上游首个有效输出的超时时间（`0` 关闭） |
 | `DOB_STALL_TIMEOUT_MS` | `60000` | 已有输出后中途停滞的超时时间（`0` 关闭） |
-| `DOB_TOOL_NUDGE_RETRY` | `true` | 模型首段正文声称工具接口异常/格式错误却未调用工具时，抑制该段并按纠偏提示重试一次 |
+| `DOB_TOOL_NUDGE_RETRY` | `true` | 工具调用兜底重试一次：模型首段正文声称工具接口异常/格式错误时抑制并按纠偏提示重试；`<tool_call>` 标签内 JSON 非法时按格式纠错提示重试，仍失败才回退正文 |
 | `DOB_THIRD_PARTY_NORMAL_CHAT` | `true` | 第三方 `person-*` 模型默认走普通对话模式，避开豆包工作自带插件/工具提示干扰本地工具调用；设 `0` 回退工作模式 |
 | `DOB_TRACE_SIZE` | `50` | 内存中保留的最近请求轨迹条数（仅摘要与哈希，默认不含正文与凭据；`0` 关闭） |
 | `DOB_TRACE_PAYLOAD` | `false` | 可选脱敏抓包预览：在轨迹里保留截断+脱敏后的发送/全量 prompt 预览，供管理台「请求轨迹」详情查看 |

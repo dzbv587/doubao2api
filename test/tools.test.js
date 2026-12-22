@@ -114,6 +114,7 @@ test("createToolStreamParser: 跨 chunk 切分标签不泄漏前缀，支持并�
 
   const texts = out.filter((e) => e.type === "text").map((e) => e.text).join("");
   const calls = out.filter((e) => e.type === "tool_call").map((e) => e.call);
+  const malformed = out.filter((e) => e.type === "malformed_tool_call");
 
   assert.equal(calls.length, 2);
   assert.equal(calls[0].name, "get_weather");
@@ -121,10 +122,11 @@ test("createToolStreamParser: 跨 chunk 切分标签不泄漏前缀，支持并�
   assert.match(calls[0].id, /^call_/);
   assert.equal(calls[1].name, "get_time");
   assert.deepEqual(calls[1].arguments, { tz: "Asia/Shanghai" });
-  // 未声明的 unknown_fn 原样回退到正文
-  assert.match(texts, /^先查一下/);
-  assert.match(texts, /unknown_fn/);
-  assert.match(texts, /完成$/);
+  // 未声明的 unknown_fn 发出 malformed 事件，由协议层决定纠错重试或回退正文
+  assert.equal(malformed.length, 1);
+  assert.equal(malformed[0].reason, "unknown_tool");
+  assert.match(malformed[0].raw, /unknown_fn/);
+  assert.equal(texts, "先查一下完成");
 });
 
 test("parseToolCallsFromText: 漏写闭合标签也能在 flush 时恢复", () => {
@@ -407,4 +409,141 @@ test("HTTP 端到端: 三套协议均可接收 tools 并返回标准工具调用
   assert.equal(r3.status, 200);
   assert.equal(j3.output[0].type, "function_call");
   assert.equal(j3.output[0].name, "get_weather");
+});
+
+// ============================================================
+// 6. 提示词强约束 + 非法 tool_call 自动纠错重试
+// ============================================================
+
+test("buildToolsSystemPrompt: 明确 JSON 转义规则并给出正反例", () => {
+  const prompt = buildToolsSystemPrompt(weatherToolAnthropic.map((t) => ({ name: t.name, description: t.description, parameters: t.input_schema })), {
+    mode: "auto",
+  });
+  assert.match(prompt, /严格 JSON 转义/);
+  assert.match(prompt, /反斜杠必须双写/);
+  assert.match(prompt, /正确示例/);
+  assert.match(prompt, /错误示例/);
+  // 正确示例里 shell 的 \; 已按 JSON 写法双写，错误示例里保留了单反斜杠 \; 与多余的 }
+  assert.ok(prompt.includes("{} \\\\;"), "正确示例应展示双反斜杠转义");
+  assert.ok(prompt.includes("ls \\;"), "错误示例应展示非法转义");
+  assert.ok(prompt.includes("}}}</tool_call>"), "错误示例应展示多写的闭合花括号");
+});
+
+test("parseToolCallsFromText: 非法标签返回 malformedToolCalls 且不吞正文", () => {
+  const r = parseToolCallsFromText(
+    '先看下：<tool_call>{"name":"bash","arguments":{"command":"ls"</tool_call>',
+    { allowedNames: ["bash"] },
+  );
+  assert.equal(r.toolCalls.length, 0);
+  assert.equal(r.malformedToolCalls.length, 1);
+  assert.equal(r.malformedToolCalls[0].reason, "invalid_json");
+  assert.match(r.text, /^先看下：<tool_call>/);
+
+  const unknown = parseToolCallsFromText('<tool_call>{"name":"rm_rf","arguments":{}}</tool_call>', {
+    allowedNames: ["bash"],
+  });
+  assert.equal(unknown.malformedToolCalls[0].reason, "unknown_tool");
+
+  const missing = parseToolCallsFromText('<tool_call>{"arguments":{}}</tool_call>', {
+    allowedNames: ["bash"],
+  });
+  assert.equal(missing.malformedToolCalls[0].reason, "missing_name");
+});
+
+test("handleAnthropicMessages: tool_call 非法时纠错重试一次（非流式 + 流式）", async () => {
+  const bad = '<tool_call>{"name":"get_weather","arguments":{"city":"成都"}}</tool_call>';
+  let calls = 0;
+  const prompts = [];
+  async function* fakeRun(args) {
+    calls++;
+    prompts.push(args.prompt);
+    if (calls % 2 === 1) {
+      yield { type: "text", text: "先查一下：" };
+      yield { type: "text", text: '<tool_call>{"name":"get_weather","arguments":{"city":"成都"</tool_call>' };
+      yield { type: "end", reason: "stop" };
+    } else {
+      yield { type: "text", text: bad };
+      yield { type: "end", reason: "stop" };
+    }
+  }
+
+  const nonStream = await handleAnthropicMessages(
+    {
+      model: "doubao-fast",
+      messages: [{ role: "user", content: "成都天气" }],
+      tools: weatherToolAnthropic,
+    },
+    { _run: fakeRun },
+  );
+  assert.equal(calls, 2, "应只纠错重试一次");
+  assert.match(prompts[1], /\[工具调用格式纠错\]/);
+  assert.equal(nonStream.body.stop_reason, "tool_use");
+  const toolBlock = nonStream.body.content.find((b) => b.type === "tool_use");
+  assert.ok(toolBlock, "应包含 tool_use 内容块");
+  assert.equal(toolBlock.name, "get_weather");
+  assert.deepEqual(toolBlock.input, { city: "成都" });
+
+  calls = 0;
+  const streamed = await handleAnthropicMessages(
+    {
+      model: "doubao-fast",
+      messages: [{ role: "user", content: "成都天气" }],
+      tools: weatherToolAnthropic,
+      stream: true,
+    },
+    { _run: fakeRun },
+  );
+  let sseText = "";
+  for await (const c of streamed.sse()) sseText += c;
+  assert.equal(calls, 2);
+  assert.match(sseText, /"type":"tool_use"/);
+  assert.match(sseText, /"stop_reason":"tool_use"/);
+  assert.equal((sseText.match(/"type":"tool_use"/g) || []).length, 1, "非法标签不应透传，只保留重试后的 tool_use");
+});
+
+test("handleResponses: tool_call 非法时纠错重试一次（非流式 + 流式）", async () => {
+  const good = '<tool_call>{"name":"get_weather","arguments":{"city":"武汉"}}</tool_call>';
+  let calls = 0;
+  const prompts = [];
+  async function* fakeRun(args) {
+    calls++;
+    prompts.push(args.prompt);
+    if (calls % 2 === 1) {
+      yield { type: "text", text: '<tool_call>{"name":"get_weather","arguments":{"city":"武汉"}</tool_call>' };
+      yield { type: "end", reason: "stop" };
+    } else {
+      yield { type: "text", text: good };
+      yield { type: "end", reason: "stop" };
+    }
+  }
+
+  const nonStream = await handleResponses(
+    {
+      model: "doubao-fast",
+      input: "武汉天气",
+      tools: weatherToolResponses,
+    },
+    { _run: fakeRun },
+  );
+  assert.equal(calls, 2);
+  assert.match(prompts[1], /\[工具调用格式纠错\]/);
+  assert.equal(nonStream.body.output[0].type, "function_call");
+  assert.equal(nonStream.body.output[0].name, "get_weather");
+  assert.deepEqual(JSON.parse(nonStream.body.output[0].arguments), { city: "武汉" });
+
+  calls = 0;
+  const streamed = await handleResponses(
+    {
+      model: "doubao-fast",
+      input: "武汉天气",
+      tools: weatherToolResponses,
+      stream: true,
+    },
+    { _run: fakeRun },
+  );
+  let sseText = "";
+  for await (const c of streamed.sse()) sseText += c;
+  assert.equal(calls, 2);
+  assert.match(sseText, /event: response\.function_call_arguments\.done/);
+  assert.match(sseText, /"type":"function_call"/);
 });

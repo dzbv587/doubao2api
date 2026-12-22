@@ -442,3 +442,132 @@ test("流式兜底：失败话术跨分片到达仍能拦截并纠偏重试", as
   assert.equal(sse.includes("调用工具的接口临时出了点问题"), false);
   assert.match(sse, /tool_calls/);
 });
+
+test("非流式纠错：tool_call 非法 JSON 自动重试一次并输出标准 tool_calls", async () => {
+  let calls = 0;
+  const prompts = [];
+  const patches = {};
+  async function* fakeRun(args) {
+    calls++;
+    prompts.push(args.prompt);
+    if (calls === 1) {
+      yield {
+        type: "text",
+        text: '先看下：<tool_call>{"name":"bash","arguments":{"command":"ls -la"</tool_call>',
+      };
+      yield { type: "end", reason: "stop" };
+    } else {
+      yield { type: "text", text: '<tool_call>{"name":"bash","arguments":{"command":"ls -la","timeout":30}}</tool_call>' };
+      yield { type: "end", reason: "stop" };
+    }
+  }
+  const res = await handleChatCompletions(
+    {
+      model: "doubao-fast",
+      stream: false,
+      messages: [{ role: "user", content: "看看目录" }],
+      tools: [bashTool],
+    },
+    {
+      trace: {
+        update(p) {
+          Object.assign(patches, p);
+        },
+      },
+      _run: fakeRun,
+    },
+  );
+  assert.equal(calls, 2, "应只纠错重试一次");
+  assert.match(prompts[1], /\[工具调用格式纠错\]/);
+  assert.match(prompts[1], /\[工具调用格式纠错\][\s\S]*反斜杠双写/);
+  assert.equal(res.body.choices[0].finish_reason, "tool_calls");
+  assert.equal(res.body.choices[0].message.tool_calls[0].function.name, "bash");
+  assert.deepEqual(JSON.parse(res.body.choices[0].message.tool_calls[0].function.arguments), {
+    command: "ls -la",
+    timeout: 30,
+  });
+  assert.equal(patches.toolNudgeRetry, true);
+  assert.match(patches.toolNudgeReason, /^malformed_tool_call:invalid_json$/);
+});
+
+test("流式纠错：tool_call 非法 JSON 不泄漏原文，重试后还原 tool_calls", async () => {
+  let calls = 0;
+  const prompts = [];
+  const patches = {};
+  async function* fakeRun(args) {
+    calls++;
+    prompts.push(args.prompt);
+    if (calls === 1) {
+      yield { type: "text", text: "换 bash 原生命令：" };
+      yield {
+        type: "text",
+        text: '<tool_call>{"name":"bash","arguments":{"command":"find . -exec stat {} | sort","timeout":30</tool_call>',
+      };
+      yield { type: "end", reason: "stop" };
+    } else {
+      yield {
+        type: "text",
+        text: '<tool_call>{"name":"bash","arguments":{"command":"find . -exec stat {} \\\\; | sort","timeout":30}}</tool_call>',
+      };
+      yield { type: "end", reason: "stop" };
+    }
+  }
+  const res = await handleChatCompletions(
+    {
+      model: "doubao-fast",
+      stream: true,
+      messages: [{ role: "user", content: "列文件" }],
+      tools: [bashTool],
+    },
+    {
+      trace: {
+        update(p) {
+          Object.assign(patches, p);
+        },
+      },
+      _run: fakeRun,
+    },
+  );
+  let sse = "";
+  for await (const chunk of res.sse()) sse += chunk;
+  assert.equal(calls, 2);
+  assert.match(prompts[1], /\[工具调用格式纠错\]/);
+  assert.equal(sse.includes("</tool_call>"), false, "非法标签不应透传给客户端");
+  const frames = sse
+    .split("\n")
+    .filter((l) => l.startsWith("data: ") && !l.includes("[DONE]"))
+    .map((l) => JSON.parse(l.slice(6)));
+  const toolDeltas = frames.flatMap((f) => f.choices?.[0]?.delta?.tool_calls || []);
+  assert.equal(toolDeltas[0].function.name, "bash");
+  assert.deepEqual(JSON.parse(toolDeltas[1].function.arguments), {
+    command: "find . -exec stat {} \\; | sort",
+    timeout: 30,
+  });
+  const finish = frames.find((f) => f.choices?.[0]?.finish_reason);
+  assert.equal(finish.choices[0].finish_reason, "tool_calls");
+  assert.equal(patches.toolNudgeReason, "malformed_tool_call:invalid_json");
+});
+
+test("纠错重试仍非法时不再重试，原样降级为正文", async () => {
+  let calls = 0;
+  async function* alwaysBad() {
+    calls++;
+    yield {
+      type: "text",
+      text: '<tool_call>{"name":"bash","arguments":{"command":"ls"</tool_call>',
+    };
+    yield { type: "end", reason: "stop" };
+  }
+  const res = await handleChatCompletions(
+    {
+      model: "doubao-fast",
+      stream: false,
+      messages: [{ role: "user", content: "看看目录" }],
+      tools: [bashTool],
+    },
+    { _run: alwaysBad },
+  );
+  assert.equal(calls, 2, "最多重试一次");
+  assert.equal(res.body.choices[0].finish_reason, "stop");
+  assert.match(res.body.choices[0].message.content, /<tool_call>/);
+});
