@@ -21,7 +21,7 @@
 |---|---|---|---|---|---|
 | 1 | S01 | P0 | 提交当前未提交改动 | git | 已完成 |
 | 2 | S02 | P0 | 复用多轮语义实测（零代码） | 实测 | 已完成 |
-| 3 | S03 | P0 | pi 会话 ID 发射探针（配置） | pi 配置 | 待办 |
+| 3 | S03 | P0 | pi 会话 ID 发射探针（配置） | pi 配置 | 已完成 |
 | 4 | S04 | P0 | pi 思考档位配置（已完成） | pi 配置 | 已完成 |
 | 5 | S05 | P0 | pi 展示名配置（已完成） | pi 配置 | 已完成 |
 | 6 | S06 | P0 | 网关会话增量复用 | 代码+配置 | 待办 |
@@ -76,7 +76,7 @@
 
 ## S03（P0）pi 会话 ID 发射探针（pi 配置）
 
-- [ ] 完成
+- [x] 完成
 - 目标：让 pi 把稳定会话 ID 发给网关，作为 S06 的会话键首选来源。
 - 当前值：`models.json` doubao 各模型 compat 无 `sendSessionAffinityHeaders` / `promptCacheKeyMode`（pi 源码默认：affinity 头仅 OpenRouter 开；prompt_cache_key 仅 api.openai.com 或 long retention 开）→ 当前请求**不带**会话标识。
 - 目标值：每个 doubao 模型 compat 增加：
@@ -91,11 +91,11 @@
 - 验证方式：临时本地日志代理（8788 转发 8787，复用既往做法）抓 2 轮 + 新会话 1 轮；确认字段存在且稳定性符合预期；验证后删除代理与临时配置目录。
 - 回滚：删除这 3 个 compat 字段并重启 pi-web。
 - 实测观察记录：
-  - 测试条件：pi -p 或 pi-web 同一会话 2 轮 + 新会话 1 轮；临时代理抓包。
-  - 实际表现：待填（字段是否出现、值是否稳定/区分）。
-  - 指标变化：待填（请求体增量字节数）。
-  - 异常情况：待填（pi 版本不支持字段 / 值被 clamp 截断）。
-  - 后续调整建议：待填（若不可用 → S06 回退指纹键）。
+  - 测试条件：2026-12-22 15:40~15:41，pi CLI `pi -p`（`--no-tools --no-extensions --no-mcp --no-skills --no-context-files --no-prompt-templates --no-themes --thinking off`，临时 `--session-dir .workbuddy/tmp/s03-sessions`），模型 `doubao/person-deepseek-v4-1-flash-261017`，临时日志代理 `127.0.0.1:8788 → 127.0.0.1:8787`；三轮：`--session-id s03probeA`「只回复 OK」→ 同会话 `s03probeA`「只回复 OK2」→ 新会话 `s03probeB`「只回复 OK3」。
+  - 实际表现：**字段全部生效**。同一会话两轮请求头 `session_id` / `x-client-request-id` / `x-session-affinity` 均为 `s03probeA`，body `prompt_cache_key="s03probeA"`；新会话三轮均为 `s03probeB`，与旧会话区分；`reasoning_effort="off"`；`prompt_cache_retention=null`；三轮 HTTP 200 `text/event-stream`，分别回复 OK / OK2 / OK3。
+  - 指标变化：同会话第 1→2 轮 `messagesCount` 2→4，`bodyBytes` 2152→2255（+103B）；新会话第 3 轮 `messagesCount`=2、`bodyBytes`=2153；耗时约 7ms/请求（仅代理收响应头时间），三轮间隔约 10s。
+  - 异常情况：无；注意 pi `clampOpenAIPromptCacheKey` 会把 `prompt_cache_key` 截到 64 字符，三个请求头不截断 → S06 会话键应优先取 `x-session-affinity`/`session_id`，body 字段兜底。代理日志已脱敏 Authorization；`models.json` 改前备份 `.workbuddy/tmp/models.json.bak-s03`。
+  - 后续调整建议：S06 直接以 `x-session-affinity`（或 `session_id`）作为 sessionKey 首选；临时代理已停、临时会话目录已删、baseUrl 已还原 8787；pi-web 已重启（task `W0S0eV`，HTTP 307 正常），网关未动。
 
 ## S04（P0，已完成）pi 思考档位配置
 
