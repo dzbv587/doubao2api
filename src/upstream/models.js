@@ -1,14 +1,33 @@
 /**
  * 模型列表。
  *
- * 上游接口：POST /alice/slot/action_bar_v3/brief_list
- * 返回体里 entry_list 中 action_bar_key === "coco_deep_thinking" 的那一项
+ * 新版豆包工作客户端（2.41.x）从 `POST /alice/slot/mode_model/menu`
+ * （body: {"page_scene":"web_conversation"}）获取；菜单在 data.menu_conf /
+ * data.menu_conf_v2 里，旧版在 /alice/slot/action_bar_v3/brief_list 的
+ * entry_list[].active_switch_conf，二者结构一致，这里都做兼容。
  * 携带模型菜单（menu_conf.item_list / menu_conf_v2），模型标识字段是 model_item_key，
  * 路由档位标识字段是 item_id（自动=9、豆包Pro=5、第三方/Lite模型=10001）。
  */
 import { upstreamJson } from "./client.js";
+import { CLIENT_VERSIONS } from "./params.js";
 import { config, loadModelCache, saveModelCache } from "../config.js";
 import { log } from "../logger.js";
+
+/** 真实桌面客户端调用菜单接口时带的 query 参数 */
+const CLIENT_MENU_QUERY = {
+  aid: CLIENT_VERSIONS.aid,
+  real_aid: CLIENT_VERSIONS.aid,
+  doubao_device_platform: "desktop",
+  web_platform: "desktop",
+  pc_version: CLIENT_VERSIONS.pcVersion,
+  doubao_pc_version: CLIENT_VERSIONS.pcVersion,
+  runtime: "web",
+  runtime_version: CLIENT_VERSIONS.runtimeVersion,
+  chromium_version: CLIENT_VERSIONS.chromiumVersion,
+  channel: "win",
+  client_platform: "pc_client",
+  os: "windows",
+};
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
 let modelCache;
@@ -128,32 +147,38 @@ function normalizeItem(item, modeCtx = {}) {
   };
 }
 
-function extractFromBriefList(json) {
-  const out = new Map();
-  const entries = json?.data?.entry_list || [];
-  for (const entry of entries) {
-    const asc = entry?.active_switch_conf;
-    if (!asc) continue;
+function collectModelsFromConf(conf, out) {
+  if (!conf) return;
 
-    // 老结构：扁平模型菜单
-    for (const item of asc?.menu_conf?.item_list || []) {
-      const m = normalizeItem(item);
+  // 老结构：扁平模型菜单
+  for (const item of conf?.menu_conf?.item_list || []) {
+    const m = normalizeItem(item);
+    if (m) out.set(m.key, m);
+  }
+
+  // 新结构：mode -> model_list（信息更全，覆盖老结构）
+  const modes = conf?.menu_conf_v2?.mode_list?.item_list || [];
+  for (const mode of modes) {
+    const modeCtx = {
+      agentMode: mode.agent_mode,
+      modeId: mode.mode_id,
+      conversationMode: mode.default_conversation_mode,
+    };
+    for (const item of mode?.model_list?.item_list || []) {
+      const m = normalizeItem(item, modeCtx);
       if (m) out.set(m.key, m);
     }
+  }
+}
 
-    // 新结构：mode -> model_list（信息更全，覆盖老结构）
-    const modes = asc?.menu_conf_v2?.mode_list?.item_list || [];
-    for (const mode of modes) {
-      const modeCtx = {
-        agentMode: mode.agent_mode,
-        modeId: mode.mode_id,
-        conversationMode: mode.default_conversation_mode,
-      };
-      for (const item of mode?.model_list?.item_list || []) {
-        const m = normalizeItem(item, modeCtx);
-        if (m) out.set(m.key, m);
-      }
-    }
+function extractFromMenu(json) {
+  const out = new Map();
+  const data = json?.data || {};
+  // 新版接口 /alice/slot/mode_model/menu 直接把菜单放在 data 根上
+  if (data.menu_conf || data.menu_conf_v2) collectModelsFromConf(data, out);
+  // 兼容旧接口 /alice/slot/action_bar_v3/brief_list 的 entry_list 结构
+  for (const entry of data.entry_list || []) {
+    collectModelsFromConf(entry?.active_switch_conf, out);
   }
   return [...out.values()];
 }
@@ -171,10 +196,11 @@ function getCachedModels() {
 
 async function refreshModelList() {
   try {
-    const json = await upstreamJson("/alice/slot/action_bar_v3/brief_list", {
-      body: { bot_id: config.botId, language_code: "zh" },
+    const json = await upstreamJson("/alice/slot/mode_model/menu", {
+      body: { page_scene: "web_conversation" },
+      query: CLIENT_MENU_QUERY,
     });
-    const models = extractFromBriefList(json);
+    const models = extractFromMenu(json);
     if (models.length) {
       const merged = mergeNormalChatModels(models);
       modelCache = { savedAt: Date.now(), models: merged };

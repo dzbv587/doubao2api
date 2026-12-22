@@ -41,3 +41,40 @@ test("listModels: 冷启动合并刷新，优先读取内存，刷新失败后�
   assert.deepEqual(await listModels({ force: true }), regular);
   assert.equal(upstream.mock.callCount(), 3);
 });
+
+test("listModels: 请求 mode_model/menu 并解析根结构 menu_conf_v2", async (t) => {
+  const upstream = t.mock.method(globalThis, "fetch", async () => Response.json({
+    data: {
+      menu_conf_v2: {
+        mode_list: {
+          item_list: [{
+            mode_id: "3",
+            agent_mode: 1,
+            default_conversation_mode: "office",
+            model_list: {
+              item_list: [{
+                model_item_key: "person-deepseek-v4-1-flash-261017",
+                name: "DeepSeek V4.1 Flash",
+                item_id: 10001,
+                reasoning_effort_config: { default_level: 5, option_list: [{ level: 3 }, { level: 5 }, { level: 7 }] },
+                context_length_config: { option_list: [{ key: "256k" }, { key: "300k" }, { key: "1m" }] },
+                model_extra_params: { memory_profile: "300k_230", total_window_size: "300000" },
+              }],
+            },
+          }],
+        },
+      },
+    },
+  }));
+  const models = await listModels({ force: true });
+  const ds = models.find((m) => m.key === "person-deepseek-v4-1-flash-261017");
+  assert.ok(ds);
+  assert.equal(ds.itemId, 10001);
+  assert.equal(ds.memoryProfileKey, "300k");
+  assert.deepEqual(ds.contextProfiles, ["256k", "300k", "1m"]);
+  assert.equal(ds.defaultLevel, 5);
+  assert.deepEqual(ds.levels, [3, 5, 7]);
+  const [url, options] = upstream.mock.calls[0].arguments;
+  assert.match(String(url), /\/alice\/slot\/mode_model\/menu\?/);
+  assert.match(String(options.body), /web_conversation/);
+});
