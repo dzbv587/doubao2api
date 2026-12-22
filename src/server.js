@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { config } from "./config.js";
 import { log } from "./logger.js";
+import { startTrace, listTraces } from "./trace.js";
 import { listModels } from "./upstream/models.js";
 import { checkAuth, fetchAccountCredits } from "./upstream/client.js";
 import { verifyKey, recordUsage, listKeys, createKey, deleteKey, setKeyEnabled } from "./store/apikeys.js";
@@ -179,13 +180,30 @@ async function handleProtocol(req, res, kind) {
     return sendJson(res, 429, makeError("已超出该 Key 的每日额度", { type: "rate_limit_error", code: "quota_exceeded", status: 429 }));
   }
 
+  const trace = startTrace({
+    protocol: kind,
+    path: String(req.url || "").split("?")[0],
+    modelRequested: payload?.model ?? null,
+    stream: Boolean(payload?.stream),
+    messages: Array.isArray(payload?.messages)
+      ? payload.messages.length
+      : Array.isArray(payload?.input)
+        ? payload.input.length
+        : 0,
+    toolsRequested: Array.isArray(payload?.tools)
+      ? payload.tools.length
+      : Array.isArray(payload?.functions)
+        ? payload.functions.length
+        : 0,
+  });
+
   const rawCidHeader = String(req.headers["x-doubao-conversation-id"] || "").trim();
   const keepHeader = String(req.headers["x-doubao-keep-conversation"] || "").trim().toLowerCase();
   const isNewReusable = rawCidHeader.toLowerCase() === "new";
   const conversationId = isNewReusable ? "" : rawCidHeader;
   const keepConversation = Boolean(conversationId) || isNewReusable || ["1", "true", "yes"].includes(keepHeader);
 
-  const protoOpts = { signal: abort.signal, conversationId, keepConversation };
+  const protoOpts = { signal: abort.signal, conversationId, keepConversation, trace };
 
   let result;
   try {
@@ -193,14 +211,23 @@ async function handleProtocol(req, res, kind) {
     else if (kind === "responses") result = await handleResponses(payload, protoOpts);
     else result = await handleAnthropicMessages(payload, protoOpts);
   } catch (e) {
-    if (abort.signal.aborted) return;
+    if (abort.signal.aborted) {
+      trace.finish({ status: "aborted" });
+      return;
+    }
+    trace.finish({ status: "error", httpStatus: 500, error: e.message });
     log.error("协议处理异常:", e?.stack || e.message);
     return sendJson(res, 500, makeError(e.message, { type: "server_error", status: 500 }));
   }
 
-  if (abort.signal.aborted) return;
+  if (abort.signal.aborted) {
+    trace.finish({ status: "aborted" });
+    return;
+  }
   if (result.error) {
     const { status = 400, body } = result.error;
+    const errMsg = body?.error?.message || body?.message || "请求失败";
+    trace.finish({ status: "error", httpStatus: status, error: errMsg });
     return sendJson(res, status, body);
   }
 
@@ -210,6 +237,7 @@ async function handleProtocol(req, res, kind) {
   }
 
   if (result.stream) {
+    trace.update({ responseModel: result.model || null, conversationId: result.conversationId || null });
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
@@ -219,18 +247,30 @@ async function handleProtocol(req, res, kind) {
       "Access-Control-Expose-Headers": "x-doubao-conversation-id",
       ...respHeaders,
     });
+    let chunks = 0;
+    let bytes = 0;
     try {
       for await (const chunk of result.sse()) {
         if (abort.signal.aborted) break;
+        chunks++;
+        bytes += typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk?.length || 0;
         if (!res.write(chunk)) await once(res, "drain", { signal: abort.signal });
       }
+      trace.finish({ status: abort.signal.aborted ? "aborted" : "ok", chunks, bytes });
     } catch (e) {
       if (!abort.signal.aborted) log.error("流式转发异常:", e.message);
+      trace.finish({
+        status: abort.signal.aborted ? "aborted" : "error",
+        error: abort.signal.aborted ? undefined : e.message,
+        chunks,
+        bytes,
+      });
     }
     if (!res.destroyed) res.end();
     return;
   }
 
+  trace.finish({ status: "ok", httpStatus: 200 });
   sendJson(res, 200, result.body, respHeaders);
 }
 
@@ -271,6 +311,16 @@ async function handleAdmin(req, res, path) {
   const me = currentUser(req);
   if (!me) return sendJson(res, 401, { error: "未登录" });
   const isAdmin = me.role === "admin";
+
+  /* ---- 轻量请求轨迹（内存最近 N 条，不含正文/凭据） ---- */
+  if (path === "/api/admin/traces" && req.method === "GET") {
+    let limit = 20;
+    try {
+      const q = new URL(req.url, "http://localhost").searchParams.get("limit");
+      if (q != null) limit = Number(q) || 20;
+    } catch {}
+    return sendJson(res, 200, { traces: listTraces(limit) });
+  }
 
   /* ---- 概览 ---- */
   if (path === "/api/admin/overview" && req.method === "GET") {

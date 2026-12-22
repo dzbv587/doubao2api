@@ -6,17 +6,29 @@
  *   （豆包仅下发标题级思考文案，GLM 等模型可能不下发，非完整思维链）。
  * - usage 采用本地字符估算（CJK 1 token/字，其余 ceil(len/4)），支持 stream_options.include_usage。
  * - 支持 tools / functions 与 tool_choice（通过 Prompt 协议注入与流式/非流式解析转换为标准 tool_calls）。
+ * - 工具调用兜底：模型首段正文若声称工具不可用/格式错误且未输出 tool_call，抑制该段并按纠偏提示重试一次。
  */
 import { config } from "../config.js";
+import { log } from "../logger.js";
 import { normalize, run, resolveReasoningEffort, peekConversationMeta } from "./core.js";
-import { newCompletionId, makeChunk, makeUsageChunk, makeCompletion, makeError, buildUsage } from "../translate/response.js";
-import { createToolStreamParser, parseToolCallsFromText } from "../translate/tools.js";
+import { newCompletionId, makeChunk, makeUsageChunk, makeCompletion, makeError, buildUsage, estimateTokens } from "../translate/response.js";
+import {
+  createToolStreamParser,
+  parseToolCallsFromText,
+  looksLikeToolCallFailure,
+  couldBeToolCallFailurePrefix,
+} from "../translate/tools.js";
 
 export async function handleChatCompletions(
   payload,
-  { signal, conversationId = "", keepConversation = false, _run = run } = {},
+  { signal, conversationId = "", keepConversation = false, trace = null, _run = run } = {},
 ) {
   const { model, messages, stream = false } = payload || {};
+  const traceUpdate = (patch) => {
+    try {
+      trace?.update?.(patch);
+    } catch {}
+  };
 
   if (!Array.isArray(messages) || !messages.length) {
     return { error: makeError("messages 不能为空", { type: "invalid_request_error", status: 400 }) };
@@ -36,6 +48,7 @@ export async function handleChatCompletions(
       memoryProfileKey: payload.memory_profile_key ?? payload.context_length,
     });
   } catch (e) {
+    traceUpdate({ status: "error", error: e.message });
     return { error: makeError(e.message, { type: "invalid_request_error", status: 400 }) };
   }
 
@@ -43,6 +56,29 @@ export async function handleChatCompletions(
   const created = Math.floor(Date.now() / 1000);
   const responseModel = model || norm.modelKey;
   const includeUsage = payload?.stream_options?.include_usage === true;
+  const toolsEnabled = Boolean(norm.toolsEnabled);
+  const nudgeEnabled = Boolean(config.toolNudgeRetry && toolsEnabled);
+
+  traceUpdate({
+    model: norm.modelKey,
+    promptChars: norm.prompt.length,
+    promptTokensApprox: estimateTokens(norm.prompt),
+    toolsEnabled,
+    toolNames: norm.allowedToolNames,
+    reasoningEffort: norm.effort,
+  });
+
+  const buildNudgedPrompt = (prompt) => {
+    const names = norm.allowedToolNames?.length ? `（可用工具：${norm.allowedToolNames.join("、")}）` : "";
+    return (
+      `${prompt}\n\n[工具调用纠偏]\n` +
+      `上一条回复错误地声称工具接口不可用或出现格式异常。工具当前完全可用${names}。` +
+      `如果需要工具，请直接输出 <tool_call>{"name":"工具名","arguments":{...}}</tool_call>，` +
+      `不要在正文里解释工具接口、格式错误或声称无法调用工具。`
+    );
+  };
+  const retryConversationId = (resolvedCid) =>
+    keepConversation ? resolvedCid || conversationId || "" : conversationId;
 
   let events = _run({ ...norm, conversationId, keepConversation, signal });
   let resolvedCid = conversationId || "";
@@ -59,117 +95,250 @@ export async function handleChatCompletions(
       model: responseModel,
       conversationId: resolvedCid || undefined,
       async *sse() {
-        let fullText = "";
+        let rawTextAll = "";
         let fullReasoning = "";
         let reasoningSent = false;
-        let finishSent = false;
-        let toolIdx = 0;
-        const toolParser = norm.toolsEnabled
-          ? createToolStreamParser({ allowedNames: norm.allowedToolNames, idPrefix: "call" })
-          : null;
+        let toolCount = 0;
+        let streamTextLen = 0;
+        let streamReasoningLen = 0;
+        let nudgeUsed = false;
+        let finishReason = "stop";
+        let currentEvents = events;
 
-        function* emitParsed(items) {
-          for (const item of items) {
-            if (item.type === "text") {
-              yield `data: ${JSON.stringify(makeChunk({ id, model: responseModel, created, delta: { content: item.text } }))}\n\n`;
-            } else if (item.type === "tool_call") {
-              const idx = toolIdx++;
-              yield `data: ${JSON.stringify(
-                makeChunk({
-                  id,
-                  model: responseModel,
-                  created,
-                  delta: {
-                    tool_calls: [
-                      {
-                        index: idx,
-                        id: item.call.id,
-                        type: "function",
-                        function: { name: item.call.name, arguments: "" },
-                      },
-                    ],
+        const emitText = function* (text) {
+          if (!text) return;
+          streamTextLen += text.length;
+          yield `data: ${JSON.stringify(makeChunk({ id, model: responseModel, created, delta: { content: text } }))}\n\n`;
+        };
+
+        const emitToolCall = function* (call) {
+          const idx = toolCount++;
+          yield `data: ${JSON.stringify(
+            makeChunk({
+              id,
+              model: responseModel,
+              created,
+              delta: {
+                tool_calls: [
+                  {
+                    index: idx,
+                    id: call.id,
+                    type: "function",
+                    function: { name: call.name, arguments: "" },
                   },
-                }),
-              )}\n\n`;
-              yield `data: ${JSON.stringify(
-                makeChunk({
-                  id,
-                  model: responseModel,
-                  created,
-                  delta: {
-                    tool_calls: [
-                      {
-                        index: idx,
-                        function: { arguments: item.call.argumentsJson },
-                      },
-                    ],
+                ],
+              },
+            }),
+          )}\n\n`;
+          yield `data: ${JSON.stringify(
+            makeChunk({
+              id,
+              model: responseModel,
+              created,
+              delta: {
+                tool_calls: [
+                  {
+                    index: idx,
+                    function: { arguments: call.argumentsJson },
                   },
-                }),
-              )}\n\n`;
-            }
-          }
-        }
+                ],
+              },
+            }),
+          )}\n\n`;
+        };
 
         yield `data: ${JSON.stringify(makeChunk({ id, model: responseModel, created, delta: { role: "assistant", content: "" } }))}\n\n`;
-        for await (const ev of events) {
-          if (ev.type === "reasoning") {
-            const deltaText = reasoningSent ? `\n${ev.text}` : ev.text;
-            reasoningSent = true;
-            if (includeUsage) fullReasoning += deltaText;
-            yield `data: ${JSON.stringify(makeChunk({ id, model: responseModel, created, delta: { reasoning_content: deltaText } }))}\n\n`;
-          } else if (ev.type === "text") {
-            if (includeUsage) fullText += ev.text;
-            if (toolParser) {
-              yield* emitParsed(toolParser.feed(ev.text));
-            } else {
-              yield `data: ${JSON.stringify(makeChunk({ id, model: responseModel, created, delta: { content: ev.text } }))}\n\n`;
+
+        while (true) {
+          let retryRequested = false;
+          let retryReason = "";
+          let preflightActive = toolsEnabled;
+          let preflightBuffer = "";
+          let ended = false;
+          let attemptReason = null;
+          const toolParser = toolsEnabled
+            ? createToolStreamParser({ allowedNames: norm.allowedToolNames, idPrefix: "call" })
+            : null;
+
+          const processParsed = function* (items) {
+            for (const item of items) {
+              if (item.type === "tool_call") {
+                preflightActive = false;
+                if (preflightBuffer) {
+                  const buffered = preflightBuffer;
+                  preflightBuffer = "";
+                  yield* emitText(buffered);
+                }
+                yield* emitToolCall(item.call);
+              } else if (item.type === "text") {
+                const text = item.text || "";
+                if (!text) continue;
+                if (!preflightActive) {
+                  yield* emitText(text);
+                  continue;
+                }
+                preflightBuffer += text;
+                const probableFailure =
+                  !preflightBuffer.includes("<tool_call") && looksLikeToolCallFailure(preflightBuffer);
+                if (probableFailure) {
+                  if (nudgeEnabled && !nudgeUsed) {
+                    retryRequested = true;
+                    retryReason = "tool_call_failure_text";
+                    return;
+                  }
+                  preflightActive = false;
+                  const buffered = preflightBuffer;
+                  preflightBuffer = "";
+                  yield* emitText(buffered);
+                } else if (!couldBeToolCallFailurePrefix(preflightBuffer)) {
+                  // 开头已不可能命中失败话术：立即放行缓存，后续正文逐块流式输出
+                  preflightActive = false;
+                  const buffered = preflightBuffer;
+                  preflightBuffer = "";
+                  yield* emitText(buffered);
+                }
+              }
             }
-          } else if (ev.type === "error") {
-            yield `data: ${JSON.stringify({ error: { message: ev.message, type: "upstream_error", code: ev.code ?? null, kind: ev.kind ?? null } })}\n\n`;
-            yield "data: [DONE]\n\n";
-            return;
-          } else if (ev.type === "end") {
-            if (toolParser) yield* emitParsed(toolParser.flush());
-            finishSent = true;
-            const reason = toolIdx > 0 ? "tool_calls" : ev.reason || "stop";
-            yield `data: ${JSON.stringify(makeChunk({ id, model: responseModel, created, delta: {}, finishReason: reason }))}\n\n`;
+          };
+
+          for await (const ev of currentEvents) {
+            if (ev.conversationId && !resolvedCid) resolvedCid = String(ev.conversationId);
+
+            if (ev.type === "reasoning") {
+              const deltaText = reasoningSent ? `\n${ev.text}` : ev.text;
+              reasoningSent = true;
+              streamReasoningLen += deltaText.length;
+              if (includeUsage) fullReasoning += deltaText;
+              yield `data: ${JSON.stringify(makeChunk({ id, model: responseModel, created, delta: { reasoning_content: deltaText } }))}\n\n`;
+            } else if (ev.type === "text") {
+              if (includeUsage) rawTextAll += ev.text;
+              const items = toolParser ? toolParser.feed(ev.text) : [{ type: "text", text: ev.text }];
+              yield* processParsed(items);
+              if (retryRequested) break;
+            } else if (ev.type === "error") {
+              traceUpdate({
+                error: { code: ev.code ?? null, kind: ev.kind ?? null, message: ev.message },
+                toolCalls: toolCount,
+                textLength: streamTextLen,
+                reasoningLength: streamReasoningLen,
+              });
+              yield `data: ${JSON.stringify({ error: { message: ev.message, type: "upstream_error", code: ev.code ?? null, kind: ev.kind ?? null } })}\n\n`;
+              yield "data: [DONE]\n\n";
+              return;
+            } else if (ev.type === "end") {
+              if (toolParser) yield* processParsed(toolParser.flush());
+              if (retryRequested) break;
+              if (preflightActive && preflightBuffer) {
+                preflightActive = false;
+                const buffered = preflightBuffer;
+                preflightBuffer = "";
+                yield* emitText(buffered);
+              }
+              ended = true;
+              attemptReason = ev.reason || "stop";
+              break;
+            }
           }
+
+          if (retryRequested) {
+            nudgeUsed = true;
+            traceUpdate({ toolNudgeRetry: true, toolNudgeReason: retryReason });
+            log.warn("工具调用兜底重试：首段正文疑似声称工具接口异常，按纠偏提示重试一次");
+            currentEvents = _run({
+              ...norm,
+              prompt: buildNudgedPrompt(norm.prompt),
+              conversationId: retryConversationId(resolvedCid),
+              keepConversation,
+              signal,
+            });
+            continue;
+          }
+
+          if (!ended && preflightActive && preflightBuffer) {
+            const buffered = preflightBuffer;
+            preflightBuffer = "";
+            yield* emitText(buffered);
+          }
+          finishReason = toolCount > 0 ? "tool_calls" : attemptReason || "stop";
+          break;
         }
-        if (!finishSent) {
-          if (toolParser) yield* emitParsed(toolParser.flush());
-          const reason = toolIdx > 0 ? "tool_calls" : "stop";
-          yield `data: ${JSON.stringify(makeChunk({ id, model: responseModel, created, delta: {}, finishReason: reason }))}\n\n`;
-        }
+
+        yield `data: ${JSON.stringify(makeChunk({ id, model: responseModel, created, delta: {}, finishReason }))}\n\n`;
         if (includeUsage) {
-          const usage = buildUsage(norm.prompt, fullText + fullReasoning);
+          const usage = buildUsage(norm.prompt, rawTextAll + fullReasoning);
           yield `data: ${JSON.stringify(makeUsageChunk({ id, model: responseModel, created, usage }))}\n\n`;
         }
         yield "data: [DONE]\n\n";
+        traceUpdate({
+          finishReason,
+          toolCalls: toolCount,
+          textLength: streamTextLen,
+          reasoningLength: streamReasoningLen,
+          ...(nudgeUsed ? { toolNudgeRetry: true } : {}),
+        });
       },
     };
   }
 
   let rawContent = "";
-  const reasoningParts = [];
+  let reasoningParts = [];
   let finishReason = "stop";
-  for await (const ev of events) {
-    if (ev.conversationId && !resolvedCid) resolvedCid = String(ev.conversationId);
-    if (ev.type === "reasoning") reasoningParts.push(ev.text);
-    else if (ev.type === "text") rawContent += ev.text;
-    else if (ev.type === "error") return { error: makeError(ev.message, { code: ev.code ?? null, status: ev.httpStatus || 502 }) };
-    else if (ev.type === "end") finishReason = ev.reason || "stop";
+  let nudgeUsed = false;
+  let content = "";
+  let toolCalls = [];
+
+  while (true) {
+    const attemptEvents =
+      nudgeUsed
+        ? _run({
+            ...norm,
+            prompt: buildNudgedPrompt(norm.prompt),
+            conversationId: retryConversationId(resolvedCid),
+            keepConversation,
+            signal,
+          })
+        : events;
+    rawContent = "";
+    reasoningParts = [];
+    finishReason = "stop";
+    for await (const ev of attemptEvents) {
+      if (ev.conversationId && !resolvedCid) resolvedCid = String(ev.conversationId);
+      if (ev.type === "reasoning") reasoningParts.push(ev.text);
+      else if (ev.type === "text") rawContent += ev.text;
+      else if (ev.type === "error") {
+        traceUpdate({ error: { code: ev.code ?? null, kind: ev.kind ?? null, message: ev.message } });
+        return { error: makeError(ev.message, { code: ev.code ?? null, status: ev.httpStatus || 502 }) };
+      } else if (ev.type === "end") finishReason = ev.reason || "stop";
+    }
+
+    if (toolsEnabled) {
+      const parsed = parseToolCallsFromText(rawContent, { allowedNames: norm.allowedToolNames, idPrefix: "call" });
+      content = parsed.text;
+      toolCalls = parsed.toolCalls;
+    } else {
+      content = rawContent;
+      toolCalls = [];
+    }
+
+    if (nudgeEnabled && !nudgeUsed && toolCalls.length === 0 && looksLikeToolCallFailure(content)) {
+      nudgeUsed = true;
+      traceUpdate({ toolNudgeRetry: true, toolNudgeReason: "tool_call_failure_text" });
+      log.warn("工具调用兜底重试：正文疑似声称工具接口异常，按纠偏提示重试一次");
+      continue;
+    }
+    break;
   }
 
   const reasoningContent = reasoningParts.join("\n");
   const usage = buildUsage(norm.prompt, rawContent + reasoningContent);
-
-  let content = rawContent;
-  let toolCalls = [];
-  if (norm.toolsEnabled) {
-    const parsed = parseToolCallsFromText(rawContent, { allowedNames: norm.allowedToolNames, idPrefix: "call" });
-    content = parsed.text;
-    toolCalls = parsed.toolCalls;
-  }
+  const finalReason = toolCalls.length > 0 ? "tool_calls" : finishReason;
+  traceUpdate({
+    finishReason: finalReason,
+    toolCalls: toolCalls.length,
+    textLength: content.length,
+    reasoningLength: reasoningContent.length,
+    ...(nudgeUsed ? { toolNudgeRetry: true } : {}),
+  });
 
   return {
     conversationId: keepConversation ? resolvedCid || undefined : undefined,
@@ -178,7 +347,7 @@ export async function handleChatCompletions(
       model: responseModel,
       created,
       content,
-      finishReason,
+      finishReason: finalReason,
       reasoningContent: reasoningContent || undefined,
       toolCalls,
       usage,

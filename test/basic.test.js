@@ -67,8 +67,15 @@ test("messagesToPrompt: 启用外部工具时移除 system 里的 <rules> 段", 
 });
 
 test("resolveReasoningEffort: 字符串与数字", () => {
-  assert.equal(resolveReasoningEffort({ reasoning_effort: "low" }), 3);
-  assert.equal(resolveReasoningEffort({ reasoning_effort: "high" }), 7);
+  assert.equal(resolveReasoningEffort({ reasoning_effort: "off" }), 0);
+  assert.equal(resolveReasoningEffort({ reasoning_effort: "none" }), 0);
+  assert.equal(resolveReasoningEffort({ reasoning_effort: "minimal" }), 3);
+  assert.equal(resolveReasoningEffort({ reasoning_effort: "low" }), 4);
+  assert.equal(resolveReasoningEffort({ reasoning_effort: "medium" }), 5);
+  assert.equal(resolveReasoningEffort({ reasoning_effort: "high" }), 6);
+  assert.equal(resolveReasoningEffort({ reasoning_effort: "xhigh" }), 7);
+  assert.equal(resolveReasoningEffort({ reasoning_effort: "max" }), 7);
+  assert.equal(resolveReasoningEffort({ reasoning_effort: 0 }), 0);
   assert.equal(resolveReasoningEffort({ reasoning_effort: 5 }), 5);
   assert.equal(resolveReasoningEffort({}), null);
 });

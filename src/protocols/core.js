@@ -1,6 +1,7 @@
 /**
  * 三套协议共用的请求归一化 + 多账号故障转移流式执行。
  */
+import { config } from "../config.js";
 import { resolveModel } from "../upstream/models.js";
 import { streamCompletion } from "../upstream/completion.js";
 import { UpstreamError, classifyUpstreamError } from "../upstream/client.js";
@@ -19,7 +20,8 @@ export function clampEffort(effort, levels, fallback) {
   let bestDiff = Math.abs(effort - best);
   for (const lv of levels) {
     const diff = Math.abs(effort - lv);
-    if (diff < bestDiff) {
+    // 距离相同时优先取较低档，避免 low(4) 在 [3,5,6] 上被抬到中档
+    if (diff < bestDiff || (diff === bestDiff && lv < best)) {
       best = lv;
       bestDiff = diff;
     }
@@ -48,9 +50,24 @@ export async function normalize({
   const prompt = messagesToPrompt(messages, { toolsPrompt });
   const { key: modelKey, model: info } = await resolveModel(model);
   const rawEffort = reasoning ?? info?.defaultLevel ?? defaultEffort ?? 5;
-  const effort = clampEffort(rawEffort, info?.levels, info?.defaultLevel);
+  // 0 表示明确关闭思考（off），不参与档位夹取，避免被对齐到最低思考档
+  const effort = rawEffort === 0 ? 0 : clampEffort(rawEffort, info?.levels, info?.defaultLevel);
+  // 第三方 person-* 模型走普通对话模式：工作模式会被上游注入豆包工作自带插件/工作台工具，
+  // 导致模型不调用 pi 的本地工具、陷入“排查工具调用异常”并输出内置插件清单。
+  const thirdPartyNormalChat = Boolean(config.thirdPartyNormalChat) && /^person-/i.test(String(modelKey || ""));
+  const routed = thirdPartyNormalChat
+    ? {
+        ...info,
+        agentMode: 2,
+        modeId: "1",
+        conversationMode: "1",
+        itemId: 0,
+        modelExtraParams: {},
+        memoryProfileKey: undefined,
+      }
+    : info;
   const requestedProfile = memoryProfileKey == null ? "" : String(memoryProfileKey).trim().toLowerCase();
-  let resolvedProfile = info?.memoryProfileKey;
+  let resolvedProfile = routed?.memoryProfileKey;
   if (requestedProfile) {
     const profiles = Array.isArray(info?.contextProfiles) ? info.contextProfiles : [];
     if (!profiles.length) {
@@ -67,11 +84,11 @@ export async function normalize({
     modelName: info?.name || modelKey,
     effort,
     prompt,
-    itemId: info?.itemId,
-    agentMode: info?.agentMode,
-    modeId: info?.modeId,
-    conversationMode: info?.conversationMode,
-    modelExtraParams: info?.modelExtraParams,
+    itemId: routed?.itemId,
+    agentMode: routed?.agentMode,
+    modeId: routed?.modeId,
+    conversationMode: routed?.conversationMode,
+    modelExtraParams: routed?.modelExtraParams,
     memoryProfileKey: resolvedProfile,
     toolsEnabled: normalizedTools.length > 0 && normalizedChoice.mode !== "none",
     allowedToolNames: normalizedTools.map((t) => t.name),

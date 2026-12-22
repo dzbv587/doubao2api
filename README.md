@@ -21,7 +21,7 @@ doubao2api（/v1/chat/completions · /v1/responses · /v1/messages）
 1. **三套主流协议一站兼容**：一套服务同时暴露 `POST /v1/chat/completions`（OpenAI Chat）、`POST /v1/responses`（OpenAI Responses）、`POST /v1/messages`（Anthropic Messages）与 `GET /v1/models`，均支持流式（SSE）、非流式及 **Tools / Function Calling 协议适配**。
 2. **零第三方依赖**：`package.json` 的 `dependencies` 为 `{}`，仅基于 Node.js（≥ 20）内置模块与原生 `fetch`，无需 `npm install` 即可运行。
 3. **开箱即用的 Web 管理台**：纯静态 SPA 极简浅色界面，提供调用趋势图、从本机豆包工作客户端读取登录态、多账号积分/轮询调度、API Key 每日额度控制、多用户角色权限管理。
-4. **生产可用特性**：单账号并发信号量防风控、账号风控/频控冷却状态机、单账号最小请求间隔+随机抖动、首字超时与中途停滞守卫、流截断检测、首字前指数退避重试与故障自动切号、实时积分探测、`SSE_REPLY_END` 提前收尾降延迟、三协议 Token 估算与 `stream_options.include_usage`、默认自动清理临时会话（不污染豆包工作历史记录）。
+4. **生产可用特性**：单账号并发信号量防风控、账号风控/频控冷却状态机、单账号最小请求间隔+随机抖动、首字超时与中途停滞守卫、流截断检测、工具调用兜底重试、轻量请求轨迹（`GET /api/admin/traces`）、首字前指数退避重试与故障自动切号、实时积分探测、`SSE_REPLY_END` 提前收尾降延迟、三协议 Token 估算与 `stream_options.include_usage`、默认自动清理临时会话（不污染豆包工作历史记录）。
 
 | 桌面端管理台（API Key 与接入指引） | 移动端自适应视图 |
 |---|---|
@@ -58,6 +58,8 @@ doubao2api（/v1/chat/completions · /v1/responses · /v1/messages）
 | `doubao-fast` / `doubao-expert` | 豆包极速 / 豆包专家 | 0 | 普通对话模式（不注入办公人设） |
 
 `model` 字段支持精确 key、显示名与别名（`deepseek` / `kimi` / `glm` / `qwen` / `doubao` / `auto` / `fast` / `expert`）。
+
+> **思考强度映射（OpenAI `reasoning_effort`）**：`off/none` → `0`（关闭，不回落默认档）；`minimal` → `3`；`low` → `4`；`medium` → `5`；`high` → `6`；`xhigh` / `max` → `7`。随后按各模型实际合法档位对齐（例如 Qwen 为 `3/5/6`，`low(4)` 取较低档 `3`）。pi 客户端需在模型配置的 `thinkingLevelMap` 中加 `"off": "off"`，关闭思考时才会把 `off` 传给网关；不传 `reasoning_effort` 仍按模型默认档处理。
 
 > **服务端会话复用（可选）**：在请求头携带 `x-doubao-conversation-id: new`（创建可复用会话）或传入响应头返回的 `x-doubao-conversation-id: <cid>` 即可在豆包服务端延续多轮上下文；复用模式下会自动跳过临时会话删除。
 >
@@ -193,6 +195,7 @@ curl http://127.0.0.1:8787/v1/responses \
 | `DOB_DATA_DIR` | `./data` | 运行期数据目录（含账号、用户、Key、模型缓存） |
 | `DOB_DEFAULT_MODEL` | `person-deepseek-v4-1-flash-261017` | 未指定 `model` 时的默认模型 |
 | `DOB_REASONING` | `5` | 默认推理档位（自动对齐模型支持档位） |
+| `DOB_THIRD_PARTY_NORMAL_CHAT` | `true` | `person-*` 第三方模型走普通对话模式（避免被豆包工作内置插件带偏工具调用），设 `0` 回退工作模式 |
 | `DOB_AUTO_DELETE_CONVERSATION` | `true` | 对话结束后自动清理豆包侧临时会话 |
 | `DOB_MAX_CONCURRENCY` | `1` | 单账号最大并发数（按账号粒度信号量限流，防风控） |
 | `DOB_MAX_RETRIES` | `2` | 频控/网络抖动在首字前的最大指数退避重试次数 |
@@ -202,6 +205,9 @@ curl http://127.0.0.1:8787/v1/responses \
 | `DOB_REQUEST_JITTER_MS` | `800` | 叠加在请求间隔上的随机抖动上限 |
 | `DOB_FIRST_TOKEN_TIMEOUT_MS` | `120000` | 等待上游首个有效输出的超时时间（`0` 关闭） |
 | `DOB_STALL_TIMEOUT_MS` | `60000` | 已有输出后中途停滞的超时时间（`0` 关闭） |
+| `DOB_TOOL_NUDGE_RETRY` | `true` | 模型首段正文声称工具接口异常/格式错误却未调用工具时，抑制该段并按纠偏提示重试一次 |
+| `DOB_THIRD_PARTY_NORMAL_CHAT` | `true` | 第三方 `person-*` 模型默认走普通对话模式，避开豆包工作自带插件/工具提示干扰本地工具调用；设 `0` 回退工作模式 |
+| `DOB_TRACE_SIZE` | `50` | 内存中保留的最近请求轨迹条数（仅摘要，不含正文与凭据；`0` 关闭） |
 | `DOB_TIMEOUT_MS` | `300000` | 单次上游请求超时（毫秒） |
 | `DOB_KEEPALIVE_MS` | `1800000` | 豆包登录态保活探测间隔（毫秒，`0` 关闭） |
 | `DOB_LOG_LEVEL` | `info` | 日志级别：`debug` / `info` / `warn` / `error` |

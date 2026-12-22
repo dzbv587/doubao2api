@@ -116,11 +116,26 @@ export function messagesToPrompt(messages, { toolsPrompt = "" } = {}) {
   return parts.join("\n\n").trim();
 }
 
-/** 从 OpenAI 请求里取推理档位，映射到豆包的 3/5/7 */
+/**
+ * 从 OpenAI 请求里取推理档位，映射到豆包模型的数字档位。
+ * pi 等客户端的思考档位：off/minimal/low/medium/high/xhigh/max。
+ * 豆包第三方模型常见档位：3/4/5/6/7（Qwen 等为 3/5/6，后续由 clampEffort 对齐）。
+ * off/none 返回 0，表示关闭思考（不再回落到默认档位）。
+ */
 export function resolveReasoningEffort(req) {
   const raw = req?.reasoning_effort ?? req?.reasoning;
   if (raw == null) return null;
-  const map = { minimal: 3, low: 3, medium: 5, high: 7, xhigh: 7, max: 7 };
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
-  return map[String(raw).toLowerCase()] ?? null;
+  const map = {
+    off: 0,
+    none: 0,
+    disabled: 0,
+    minimal: 3,
+    low: 4,
+    medium: 5,
+    high: 6,
+    xhigh: 7,
+    max: 7,
+  };
+  return map[String(raw).trim().toLowerCase()] ?? null;
 }

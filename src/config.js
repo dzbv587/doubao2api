@@ -91,6 +91,15 @@ const cfg = {
   ),
   stallTimeoutMs: parseIntOpt(process.env.DOB_STALL_TIMEOUT_MS, fileCfg.stallTimeoutMs, 60 * 1000, { min: 0 }),
 
+  // 工具调用兜底：模型首段正文声称工具不可用/格式错误时，抑制该段并按纠偏提示重试一次
+  toolNudgeRetry: parseBool(process.env.DOB_TOOL_NUDGE_RETRY, fileCfg.toolNudgeRetry ?? true),
+
+  // 第三方模型（person-*）默认走普通对话模式：避开豆包工作上游自带插件/工具体系对本地工具调用的干扰
+  thirdPartyNormalChat: parseBool(process.env.DOB_THIRD_PARTY_NORMAL_CHAT, fileCfg.thirdPartyNormalChat ?? true),
+
+  // 轻量请求轨迹：内存环形缓冲保留最近 N 条请求摘要（不含正文/Cookie/Key），0 关闭
+  traceBufferSize: parseIntOpt(process.env.DOB_TRACE_SIZE, fileCfg.traceBufferSize, 50, { min: 0 }),
+
   logLevel: process.env.DOB_LOG_LEVEL || fileCfg.logLevel || "info",
 
   dataDir: DATA_DIR,

@@ -109,7 +109,180 @@ export function buildToolsSystemPrompt(tools, toolChoice) {
     lines.push(`- ${t.name}${desc}\n  参数 JSON Schema: ${schema}`);
   }
 
+  lines.push(
+    "",
+    "重要：需要工具时直接输出 <tool_call>...</tool_call> 发起调用，不要在正文里解释工具接口异常、格式错误或声称无法调用工具；也不要只描述调用意图而不输出标签。",
+    "当用户询问本机环境、目录、文件、已安装的插件/软件、命令输出等需要读取本地状态的信息时，必须先输出 <tool_call> 调用可用工具核实，不要凭记忆作答，也不要只把命令写出来让用户自己去执行。",
+  );
+
   return lines.join("\n");
+}
+
+const TOOL_FAILURE_PATTERNS = [
+  /(?:调用|使用|接入).{0,10}工具.{0,10}(?:接口|服务|功能|通道)?.{0,10}(?:临时)?(?:出|出现|存在|发生)(?:了)?(?:点|一些)?(?:问题|异常|错误|故障|失败)/i,
+  /(?:工具|工具调用|调用工具).{0,12}(?:接口|服务|功能)?.{0,10}(?:临时)?(?:不可用|失效|异常|失败|报错|出错|出问题|有问题)/i,
+  /(?:无法|不能|没法|未能|没办法).{0,10}(?:调用|使用|访问).{0,8}工具/i,
+  /(?:工具调用|调用工具).{0,10}(?:格式|参数).{0,8}(?:错误|异常|缺失|不对|失败)/i,
+  /(?:tool|function).{0,16}(?:calling|call|interface|use).{0,16}(?:unavailable|failed|error|issue|problem|not working)/i,
+  /(?:unable|cannot|can't|failed|couldn't).{0,12}(?:to\s+)?(?:call|use|invoke).{0,12}tools?/i,
+  /(?:看不到|无法看到|无法访问|拿不到).{0,12}(?:你的|本机|本地).{0,12}(?:配置|环境|文件|目录|插件|扩展)/i,
+  /(?:需要|请|可以).{0,6}(?:执行|运行|跑).{0,6}命令.{0,8}(?:查|确认|核实)/i,
+];
+
+/** 判断首段正文是否像“模型放弃调用工具、改口说工具接口有问题”的兜底话术 */
+export function looksLikeToolCallFailure(text) {
+  const s = String(text || "").trim();
+  if (!s) return false;
+  return TOOL_FAILURE_PATTERNS.some((re) => re.test(s));
+}
+
+// 流式预检只缓存“看起来还可能变成失败话术”的开头，普通正文第一个分片就放行。
+// 最大缓存长度兜底，避免命中关键词的普通正文一直卡着。
+const TOOL_FAILURE_HOLD_MAX_CHARS = 64;
+const TOOL_FAILURE_KEYWORDS = [
+  "调用工具",
+  "使用工具",
+  "接入工具",
+  "工具调用",
+  "工具接口",
+  "工具服务",
+  "工具功能",
+  "工具通道",
+  "工具异常",
+  "工具出错",
+  "工具报错",
+  "工具失败",
+  "工具不可用",
+  "工具失效",
+  "工具格式",
+  "接口异常",
+  "接口错误",
+  "接口不可用",
+  "服务不可用",
+  "功能异常",
+  "临时出了",
+  "出了问题",
+  "出现了问题",
+  "出问题",
+  "有问题",
+  "格式错误",
+  "格式异常",
+  "参数错误",
+  "参数缺失",
+  "参数异常",
+  "调用失败",
+  "调用异常",
+  "调用报错",
+  "无法调用",
+  "不能调用",
+  "没法调用",
+  "未能调用",
+  "无法使用",
+  "不能使用",
+  "无法访问",
+  "看不到",
+  "无法看到",
+  "拿不到",
+  "需要执行",
+  "请执行",
+  "可以执行",
+  "执行命令",
+  "运行命令",
+  "跑命令",
+  "tool calling",
+  "tool call",
+  "function call",
+  "call tool",
+  "use tool",
+  "invoke tool",
+  "unable to",
+  "cannot",
+  "can't",
+  "couldn't",
+  "failed",
+  "unavailable",
+  "not working",
+];
+const TOOL_FAILURE_OPENERS = [
+  "我",
+  "这",
+  "当前",
+  "目前",
+  "这边",
+  "这里",
+  "抱歉",
+  "不好意思",
+  "很抱歉",
+  "对不起",
+  "由于",
+  "因为",
+  "没能",
+  "没办法",
+  "无法",
+  "不能",
+  "没法",
+  "未能",
+  "看不到",
+  "拿不到",
+  "工具",
+  "调用",
+  "使用",
+  "接入",
+  "需要",
+  "请",
+  "可以",
+  "tool",
+  "function",
+  "unable",
+  "cannot",
+  "can't",
+  "couldn't",
+  "failed",
+  "sorry",
+];
+const TOOL_FAILURE_MAX_KEYWORD_LEN = Math.max(...TOOL_FAILURE_KEYWORDS.map((k) => k.length));
+
+function hasFailureKeywordOrPartial(s) {
+  if (!s) return false;
+  if (TOOL_FAILURE_KEYWORDS.some((k) => s.includes(k))) return true;
+  // 只看结尾是否是某个关键词的前半截（流式分片可能把词切断）
+  const tailLen = Math.min(s.length, TOOL_FAILURE_MAX_KEYWORD_LEN - 1);
+  for (let len = 1; len <= tailLen; len++) {
+    const tail = s.slice(-len);
+    if (TOOL_FAILURE_KEYWORDS.some((k) => k.startsWith(tail))) return true;
+  }
+  return false;
+}
+
+function stripLeadingNoise(s) {
+  return s.replace(/^[\s"'“”‘’「」『』（(【\[，,。.：:；;、!！?？~—\-]+/, "");
+}
+
+function couldLeadToFailure(s, depth = 0) {
+  if (!s) return true;
+  if (hasFailureKeywordOrPartial(s)) return true;
+  if (depth > 3) return false;
+  for (const opener of TOOL_FAILURE_OPENERS) {
+    if (opener.startsWith(s)) return true;
+    if (s.startsWith(opener)) {
+      const rest = stripLeadingNoise(s.slice(opener.length));
+      if (!rest) return true;
+      if (couldLeadToFailure(rest, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 判断当前已缓存的首段正文是否还有可能成为“工具失败/道歉”话术。
+ * 返回 false 时可立即把缓存作为正文放行，后续恢复逐块流式输出。
+ */
+export function couldBeToolCallFailurePrefix(text) {
+  const s = stripLeadingNoise(String(text || "").trimStart().toLowerCase());
+  if (!s) return true;
+  if (s.length >= TOOL_FAILURE_HOLD_MAX_CHARS) return false;
+  if (s.includes("<tool_call")) return false;
+  return couldLeadToFailure(s);
 }
 
 /** 将工具调用对象序列化为历史消息文本 */
