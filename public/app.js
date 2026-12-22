@@ -525,6 +525,8 @@ function pageAccounts() {
             const isActive = a.id === activeId;
             const isEnabled = a.enabled !== false;
             const st = statusMeta(a.status);
+            const cooling = Boolean(a.cooldownUntil && a.cooldownUntil > Date.now());
+            const coolingMinutes = cooling ? Math.max(1, Math.ceil((a.cooldownUntil - Date.now()) / 60000)) : 0;
             const hasCredits = typeof a.credits === "number";
             const creditsLabel = hasCredits ? Number(a.credits).toLocaleString("zh-CN") : "未探测";
             const creditsBreakdown = String(a.creditsNote || "")
@@ -546,7 +548,7 @@ function pageAccounts() {
                 </div>
                 <div class="row" style="gap:4px">
                   ${strategy === "manual" && isActive ? '<span class="badge badge-brand">使用中</span>' : ""}
-                  ${!isEnabled ? '<span class="badge badge-dark">已禁用</span>' : `<span class="badge ${st.badge}">${st.label}</span>`}
+                  ${!isEnabled ? '<span class="badge badge-dark">已禁用</span>' : cooling ? `<span class="badge badge-warn">冷却中</span>` : `<span class="badge ${st.badge}">${st.label}</span>`}
                 </div>
               </div>
 
@@ -586,7 +588,13 @@ function pageAccounts() {
                   : ""
               }
 
-              ${a.lastError && a.status !== "ok" ? `<div class="acc-error-line">${escapeHtml(a.lastError)}</div>` : ""}
+              ${
+                cooling
+                  ? `<div class="acc-error-line">${a.cooldownKind === "rate" ? "频控冷却" : "风控验证冷却"}中，约 ${coolingMinutes} 分钟后恢复${a.lastError ? `：${escapeHtml(a.lastError)}` : ""}</div>`
+                  : a.lastError && a.status !== "ok"
+                    ? `<div class="acc-error-line">${escapeHtml(a.lastError)}</div>`
+                    : ""
+              }
 
               <div class="acc-actions">
                 ${
@@ -596,7 +604,7 @@ function pageAccounts() {
                 }
                 <button class="btn btn-sm btn-ghost" type="button" data-act="edit-credits" data-id="${a.id}" title="手动设置积分">${icon("edit")}编辑</button>
                 ${
-                  isEnabled && a.status !== "ok"
+                  isEnabled && (a.status !== "ok" || cooling)
                     ? `<button class="btn btn-sm" type="button" data-act="restore-account" data-id="${a.id}">恢复</button>`
                     : ""
                 }

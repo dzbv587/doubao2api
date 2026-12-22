@@ -94,6 +94,9 @@ export function classifyUpstreamError({ status, code, message = "", body, isTran
   if (numCode === 710022002) {
     return { kind: "rate", httpStatus: 429, retryable: true };
   }
+  if (numCode === 710020702) {
+    return { kind: "upstream", httpStatus: 502, retryable: false };
+  }
   if (numStatus === 401 || numStatus === 403 || AUTH_TEXT_RE.test(combined)) {
     return { kind: "auth", httpStatus: 401, retryable: false };
   }
@@ -109,6 +112,35 @@ export function classifyUpstreamError({ status, code, message = "", body, isTran
   return { kind: "upstream", httpStatus: 502, retryable: false };
 }
 
+/**
+ * 把上游原始报错翻译成对调用方有指导意义的中文消息，
+ * 避免风控/频控/登录失效都被统一显示成模糊的 "rate limited"。
+ */
+export function describeUpstreamError({ kind, code, message, httpStatus } = {}) {
+  const codePart = code !== null && code !== undefined && code !== "" ? `（${code}）` : "";
+  const raw = String(message || "").trim();
+  const suffix = raw && !/^(rate limited|system error)$/i.test(raw) ? `；上游原文：${raw}` : "";
+  if (kind === "risk") {
+    return `豆包风控验证${codePart}：请用该账号在豆包工作客户端正常发一条消息完成验证，账号冷却结束后再试${suffix}`;
+  }
+  if (kind === "rate") {
+    return `豆包频控${codePart}：请求过于频繁，账号短暂冷却中，请稍后重试${suffix}`;
+  }
+  if (kind === "auth") {
+    return `登录态失效${codePart}：请先从豆包工作客户端重新读取账号${suffix}`;
+  }
+  if (kind === "exhausted") {
+    return `豆包积分/额度不足${codePart}${raw ? `：${raw}` : "：请充值或切换账号"}`;
+  }
+  if (Number(code) === 710020702) {
+    return `上游系统错误（710020702）：可能是请求重放/一致性校验失败，请稍后重试${suffix}`;
+  }
+  if (httpStatus === 504) {
+    return raw || "上游响应超时";
+  }
+  return raw || "上游调用失败";
+}
+
 export class UpstreamError extends Error {
   constructor(message, { status, code, body, kind, httpStatus, retryable, isTransport, cause } = {}) {
     super(message, cause ? { cause } : undefined);
@@ -120,6 +152,12 @@ export class UpstreamError extends Error {
     this.kind = kind ?? classified.kind;
     this.httpStatus = httpStatus ?? classified.httpStatus;
     this.retryable = retryable ?? classified.retryable;
+    this.displayMessage = describeUpstreamError({
+      kind: this.kind,
+      code,
+      message,
+      httpStatus: this.httpStatus,
+    });
   }
 }
 

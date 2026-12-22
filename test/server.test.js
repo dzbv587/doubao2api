@@ -9,6 +9,7 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "dob-server-test-"));
 process.env.DOB_DATA_DIR = dataDir;
 process.env.DOB_AUTO_DELETE_CONVERSATION = "false";
 process.env.DOB_MAX_CONCURRENCY = "1";
+process.env.DOB_MIN_REQUEST_INTERVAL_MS = "0";
 const fetchGateway = globalThis.fetch;
 
 const { saveModelCache } = await import("../src/config.js");

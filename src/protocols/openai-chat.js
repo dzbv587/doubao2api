@@ -125,7 +125,7 @@ export async function handleChatCompletions(
               yield `data: ${JSON.stringify(makeChunk({ id, model: responseModel, created, delta: { content: ev.text } }))}\n\n`;
             }
           } else if (ev.type === "error") {
-            yield `data: ${JSON.stringify({ error: { message: ev.message, type: "upstream_error", code: ev.code ?? null } })}\n\n`;
+            yield `data: ${JSON.stringify({ error: { message: ev.message, type: "upstream_error", code: ev.code ?? null, kind: ev.kind ?? null } })}\n\n`;
             yield "data: [DONE]\n\n";
             return;
           } else if (ev.type === "end") {

@@ -7,6 +7,7 @@ import fs from "node:fs";
 // 隔离临时数据目录，不触碰真实 data/
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dob-roadmap-test-"));
 process.env.DOB_DATA_DIR = tmpDir;
+process.env.DOB_MIN_REQUEST_INTERVAL_MS = "0";
 
 const { clearStoreCache } = await import("../src/store/db.js");
 const {

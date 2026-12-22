@@ -9,6 +9,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { readStore, mutateStore } from "./db.js";
+import { config } from "../config.js";
 
 const STORE = "accounts";
 export const STRATEGIES = ["credits", "round_robin", "manual"];
@@ -37,18 +38,49 @@ function normalizeAccount(a) {
     lastUsedAt: Number.isFinite(Number(a.lastUsedAt)) ? Number(a.lastUsedAt) : 0,
     requests: Number.isFinite(Number(a.requests)) ? Number(a.requests) : 0,
     failures: Number.isFinite(Number(a.failures)) ? Number(a.failures) : 0,
+    cooldownUntil: Number.isFinite(Number(a.cooldownUntil)) ? Number(a.cooldownUntil) : 0,
+    cooldownKind: a.cooldownKind === "risk" || a.cooldownKind === "rate" ? a.cooldownKind : null,
   };
 }
 
-function isUsableAccount(a) {
+export function isAccountCooling(a, now = Date.now()) {
+  return Boolean(a && Number(a.cooldownUntil) > now);
+}
+
+function isUsableAccount(a, now = Date.now()) {
   return (
     a &&
     a.enabled !== false &&
     a.status === "ok" &&
+    !isAccountCooling(a, now) &&
     Array.isArray(a.cookies) &&
     a.cookies.length > 0 &&
     Boolean(a.identity?.deviceId)
   );
+}
+
+/** 读取指定账号是否处于冷却中（供上游调用前二次校验） */
+export function getAccountCooldown(id, now = Date.now()) {
+  const { accounts = [] } = readStore(STORE, init);
+  const raw = accounts.find((a) => a.id === id);
+  if (!raw) return null;
+  const a = normalizeAccount(raw);
+  if (!isAccountCooling(a, now)) return null;
+  return { until: a.cooldownUntil, kind: a.cooldownKind || "risk", name: a.name || a.id };
+}
+
+/** 所有启用账号里最早恢复的一个冷却信息，用于在没有候选账号时给用户明确原因 */
+export function getCooldownInfo(now = Date.now()) {
+  const { accounts = [] } = readStore(STORE, init);
+  let earliest = null;
+  for (const raw of accounts) {
+    const a = normalizeAccount(raw);
+    if (a.enabled === false || !isAccountCooling(a, now)) continue;
+    if (!earliest || a.cooldownUntil < earliest.until) {
+      earliest = { id: a.id, name: a.name, until: a.cooldownUntil, kind: a.cooldownKind || "risk" };
+    }
+  }
+  return earliest;
 }
 
 export function getStrategy() {
@@ -99,16 +131,17 @@ export function getCandidateAccounts() {
   const state = readStore(STORE, init);
   const strategy = normalizeStrategy(state.strategy);
   const normalized = (state.accounts || []).map(normalizeAccount);
+  const now = Date.now();
 
   if (strategy === "manual") {
     const active =
       normalized.find((a) => a.id === state.activeId && a.enabled !== false) ||
       normalized.find((a) => a.enabled !== false) ||
       null;
-    return active && isUsableAccount(active) ? [active] : [];
+    return active && isUsableAccount(active, now) ? [active] : [];
   }
 
-  const usable = normalized.filter(isUsableAccount);
+  const usable = normalized.filter((a) => isUsableAccount(a, now));
   if (strategy === "round_robin") {
     return usable.sort((a, b) => {
       if (a.lastUsedAt !== b.lastUsedAt) return a.lastUsedAt - b.lastUsedAt;
@@ -175,6 +208,8 @@ export function upsertAccount({ id, name, cookies, identity, userInfo }) {
         updatedAt: Date.now(),
         status: "ok",
         lastError: null,
+        cooldownUntil: 0,
+        cooldownKind: null,
       });
       state.activeId = existing.id;
       saved = normalizeAccount(existing);
@@ -198,6 +233,8 @@ export function upsertAccount({ id, name, cookies, identity, userInfo }) {
       lastUsedAt: 0,
       requests: 0,
       failures: 0,
+      cooldownUntil: 0,
+      cooldownKind: null,
     };
     state.accounts.push(account);
     state.activeId = account.id;
@@ -229,8 +266,11 @@ export function setAccountEnabled(id, enabled) {
         const fallback = state.accounts.find((x) => x.id !== id && x.enabled !== false);
         state.activeId = fallback?.id || null;
       }
-    } else if (!state.activeId) {
-      state.activeId = id;
+    } else {
+      if (!state.activeId) state.activeId = id;
+      // 用户显式重新启用账号时，视为人工解除冷却
+      a.cooldownUntil = 0;
+      a.cooldownKind = null;
     }
     updated = normalizeAccount(a);
     return state;
@@ -269,6 +309,8 @@ export function markAccountSuccess(id) {
       a.requests = (Number(a.requests) || 0) + 1;
       a.status = "ok";
       a.lastError = null;
+      a.cooldownUntil = 0;
+      a.cooldownKind = null;
     }
     return state;
   });
@@ -280,7 +322,7 @@ export function markAccountFailure(id, err) {
     if (!a) return state;
     const now = Date.now();
     a.failures = (Number(a.failures) || 0) + 1;
-    a.lastError = err?.message || String(err || "请求失败");
+    a.lastError = err?.displayMessage || err?.message || String(err || "请求失败");
     a.lastCheckedAt = now;
     if (err?.kind === "auth") {
       a.status = "invalid";
@@ -288,6 +330,13 @@ export function markAccountFailure(id, err) {
       a.status = "exhausted";
       a.credits = 0;
       a.creditsUpdatedAt = now;
+    } else if (err?.kind === "risk") {
+      // 风控验证：冷却期间不再请求上游，等人工在客户端完成验证或冷却自然过期
+      a.cooldownUntil = Math.max(Number(a.cooldownUntil) || 0, now + config.riskCooldownMs);
+      a.cooldownKind = "risk";
+    } else if (err?.kind === "rate") {
+      a.cooldownUntil = Math.max(Number(a.cooldownUntil) || 0, now + config.rateCooldownMs);
+      a.cooldownKind = "rate";
     }
     return state;
   });
@@ -325,6 +374,8 @@ export function restoreAccount(id) {
     a.status = "ok";
     a.lastError = null;
     a.failures = 0;
+    a.cooldownUntil = 0;
+    a.cooldownKind = null;
     a.lastCheckedAt = Date.now();
     restored = normalizeAccount(a);
     return state;

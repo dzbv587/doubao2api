@@ -67,6 +67,30 @@ const cfg = {
   // 可重试错误（频控/网络抖动）的最大重试次数（默认 2）
   maxRetries: parseIntOpt(process.env.DOB_MAX_RETRIES, fileCfg.maxRetries, 2, { min: 0 }),
 
+  // 风控（710022004）后账号冷却时长（默认 10 分钟，期间不再打上游，避免反复触发）
+  riskCooldownMs: parseIntOpt(process.env.DOB_RISK_COOLDOWN_MS, fileCfg.riskCooldownMs, 10 * 60 * 1000, { min: 0 }),
+
+  // 频控（710022002 / HTTP 429）后账号冷却时长（默认 30 秒）
+  rateCooldownMs: parseIntOpt(process.env.DOB_RATE_COOLDOWN_MS, fileCfg.rateCooldownMs, 30 * 1000, { min: 0 }),
+
+  // 单账号最小请求间隔与随机抖动（避免 agent 工具循环连续请求被判定为脚本）
+  minRequestIntervalMs: parseIntOpt(
+    process.env.DOB_MIN_REQUEST_INTERVAL_MS,
+    fileCfg.minRequestIntervalMs,
+    1200,
+    { min: 0 },
+  ),
+  requestJitterMs: parseIntOpt(process.env.DOB_REQUEST_JITTER_MS, fileCfg.requestJitterMs, 800, { min: 0 }),
+
+  // 流式守卫：等待首个有效输出的最长时间、已有输出后的停滞时长
+  firstTokenTimeoutMs: parseIntOpt(
+    process.env.DOB_FIRST_TOKEN_TIMEOUT_MS,
+    fileCfg.firstTokenTimeoutMs,
+    120 * 1000,
+    { min: 0 },
+  ),
+  stallTimeoutMs: parseIntOpt(process.env.DOB_STALL_TIMEOUT_MS, fileCfg.stallTimeoutMs, 60 * 1000, { min: 0 }),
+
   logLevel: process.env.DOB_LOG_LEVEL || fileCfg.logLevel || "info",
 
   dataDir: DATA_DIR,

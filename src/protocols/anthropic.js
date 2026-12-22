@@ -95,7 +95,12 @@ export async function handleAnthropicMessages(
                 delta: { type: "text_delta", text: ev.text },
               });
             } else if (ev.type === "error") {
-              yield send("error", { error: { type: "api_error", message: ev.message } });
+              yield send("error", {
+                error: {
+                  type: ev.kind === "rate" ? "rate_limit_error" : ev.kind === "auth" ? "authentication_error" : "api_error",
+                  message: ev.message,
+                },
+              });
               return;
             }
           }
@@ -162,7 +167,12 @@ export async function handleAnthropicMessages(
             rawText += ev.text;
             yield* emitParsed(toolParser.feed(ev.text));
           } else if (ev.type === "error") {
-            yield send("error", { error: { type: "api_error", message: ev.message } });
+            yield send("error", {
+              error: {
+                type: ev.kind === "rate" ? "rate_limit_error" : ev.kind === "auth" ? "authentication_error" : "api_error",
+                message: ev.message,
+              },
+            });
             return;
           }
         }

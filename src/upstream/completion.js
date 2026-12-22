@@ -17,6 +17,8 @@ import { config } from "../config.js";
 import { log } from "../logger.js";
 import { upstreamFetch, upstreamJson, requireAccount, UpstreamError, classifyUpstreamError } from "./client.js";
 import { inferItemId } from "./models.js";
+import { getAccountCooldown } from "../store/accounts.js";
+import { paceRequest } from "./pacer.js";
 
 const LOCAL_PERMISSIONS = [
   { permission_name: "ACCESS_COARSE_LOCATION", status: 1 },
@@ -337,6 +339,7 @@ export async function* consumeSSEEvents(sseEvents) {
   let sectionId = null;
   let messageId = null;
   let finishReason = null;
+  let finishSeen = false;
   let activeMainTextBlockId = null;
   let lastReasoning = "";
 
@@ -368,9 +371,10 @@ export async function* consumeSSEEvents(sseEvents) {
           if (!b.is_finish && b.block_id) activeMainTextBlockId = b.block_id;
           const t = b?.content?.text_block?.text;
           if (t) yield { type: "text", text: t };
-          if (b.is_finish && b.block_id === activeMainTextBlockId) {
-            activeMainTextBlockId = null;
+          if (b.is_finish) {
             finishReason = finishReason || "stop";
+            finishSeen = true;
+            if (b.block_id && b.block_id === activeMainTextBlockId) activeMainTextBlockId = null;
           }
         }
         break;
@@ -394,6 +398,7 @@ export async function* consumeSSEEvents(sseEvents) {
               if (b.is_finish) {
                 if (!b.block_id || b.block_id === activeMainTextBlockId) activeMainTextBlockId = null;
                 finishReason = finishReason || "stop";
+                finishSeen = true;
               }
             }
           }
@@ -439,7 +444,20 @@ export async function* consumeSSEEvents(sseEvents) {
     }
   }
 
-  yield { type: "end", reason: finishReason || "stop", conversationId, sectionId, messageId };
+  if (finishSeen) {
+    yield { type: "end", reason: finishReason || "stop", conversationId, sectionId, messageId };
+    return;
+  }
+  // 没有收到任何结束标记（is_finish / SSE_REPLY_END end_type=1）就 EOF，视为流被截断，
+  // 不能当正常结束交给客户端，否则 agent 会把半截回复当成完成。
+  yield {
+    type: "error",
+    code: "STREAM_TRUNCATED",
+    message: "上游流提前中断（未收到结束标记），回复可能不完整",
+    kind: "transport",
+    httpStatus: 502,
+    retryable: true,
+  };
 }
 
 // ---------- 会话清理 ----------
@@ -502,12 +520,37 @@ export async function* streamCompletion({
   maxConcurrency = config.maxConcurrencyPerAccount,
   _fetch = upstreamFetch,
   _sleep = sleep,
+  _pace = paceRequest,
+  _firstTokenTimeoutMs = config.firstTokenTimeoutMs,
+  _stallTimeoutMs = config.stallTimeoutMs,
 }) {
   const acc = account || requireAccount();
   const isReusing = Boolean(String(conversationId || "").trim()) || Boolean(keepConversation);
+
+  // 冷却期间直接拒绝，不再打上游（防反复触发风控）
+  const cooling = acc.id ? getAccountCooldown(acc.id) : null;
+  if (cooling) {
+    const kind = cooling.kind || "risk";
+    const untilText = new Date(cooling.until).toLocaleTimeString("zh-CN", { hour12: false });
+    const label = kind === "risk" ? "风控验证" : "频控";
+    yield {
+      type: "error",
+      code: kind === "risk" ? 710022004 : 710022002,
+      message: `账号「${acc.name || acc.id}」处于${label}冷却中，预计 ${untilText} 后恢复，期间不再请求上游`,
+      kind,
+      httpStatus: kind === "risk" ? 503 : 429,
+      retryable: false,
+      cooldownUntil: cooling.until,
+    };
+    return;
+  }
+
   const release = await acquireAccountSlot(acc.id || "__default__", { signal, limit: maxConcurrency });
 
   try {
+    // 单账号最小请求间隔 + 随机抖动（每个逻辑请求只排队一次，不在重试间重复排队）
+    await _pace(acc.id || "__default__", { signal });
+
     for (let attempt = 0; ; attempt++) {
       const body = buildCompletionBody({
         text,
@@ -528,12 +571,46 @@ export async function* streamCompletion({
       let retryErr = null;
       let res = null;
 
+      // 本次调用独立 AbortController：用于把首字超时 / 中途停滞守卫与调用方 signal 合并
+      const attemptAbs = new AbortController();
+      let guardTimer = null;
+      let guard = null;
+      const clearGuard = () => {
+        if (guardTimer) {
+          clearTimeout(guardTimer);
+          guardTimer = null;
+        }
+      };
+      const armGuard = (ms, kind, message) => {
+        clearGuard();
+        const duration = Number(ms);
+        if (!Number.isFinite(duration) || duration <= 0) return;
+        guardTimer = setTimeout(() => {
+          guardTimer = null;
+          guard = { kind, message };
+          attemptAbs.abort(
+            new UpstreamError(message, {
+              kind: kind === "first-token" ? "transport" : "upstream",
+              httpStatus: 504,
+              retryable: kind === "first-token",
+            }),
+          );
+        }, duration);
+      };
+      const onCallerAbort = () => attemptAbs.abort(createAbortError(signal));
+      if (signal) {
+        if (signal.aborted) throw createAbortError(signal);
+        signal.addEventListener("abort", onCallerAbort, { once: true });
+      }
+
       try {
+        armGuard(_firstTokenTimeoutMs, "first-token", `等待上游首字超时（${_firstTokenTimeoutMs}ms）`);
+
         res = await _fetch("/chat/completion", {
           method: "POST",
           account: acc,
           body,
-          signal,
+          signal: attemptAbs.signal,
         });
 
         if (!res.ok) {
@@ -568,6 +645,7 @@ export async function* streamCompletion({
           if (ev.conversationId) createdConversationId = ev.conversationId;
 
           if (ev.type === "error") {
+            clearGuard();
             if (!emittedContent && ev.retryable && attempt < maxRetries) {
               shouldRetry = true;
               retryErr = new UpstreamError(ev.message, {
@@ -585,19 +663,58 @@ export async function* streamCompletion({
 
           if (ev.type === "text" || ev.type === "reasoning") {
             emittedContent = true;
+            // 已有输出后切换为“中途停滞”守卫
+            armGuard(_stallTimeoutMs, "stall", `上游响应中途停滞超过 ${_stallTimeoutMs}ms，回复可能不完整`);
+          } else if (ev.type === "end") {
+            clearGuard();
+            yield ev;
+            return;
           }
           yield ev;
-          if (ev.type === "end") return;
         }
       } catch (err) {
-        if (signal?.aborted || err?.name === "AbortError") throw err;
-        if (!emittedContent && err instanceof UpstreamError && err.retryable && attempt < maxRetries) {
+        clearGuard();
+        if (signal?.aborted) throw err;
+        if (guard) {
+          if (guard.kind === "first-token") {
+            const uerr = new UpstreamError(guard.message, { kind: "transport", httpStatus: 504, retryable: true });
+            if (!emittedContent && attempt < maxRetries) {
+              shouldRetry = true;
+              retryErr = uerr;
+            } else {
+              yield {
+                type: "error",
+                code: "FIRST_TOKEN_TIMEOUT",
+                message: guard.message,
+                kind: "transport",
+                httpStatus: 504,
+                retryable: true,
+              };
+              return;
+            }
+          } else {
+            // 已吐出内容后停滞：不能重试/切号，直接报错让客户端知道回复不完整
+            yield {
+              type: "error",
+              code: "STREAM_STALL",
+              message: guard.message,
+              kind: "upstream",
+              httpStatus: 504,
+              retryable: false,
+            };
+            return;
+          }
+        } else if (!emittedContent && err instanceof UpstreamError && err.retryable && attempt < maxRetries) {
           shouldRetry = true;
           retryErr = err;
+        } else if (err?.name === "AbortError") {
+          throw err;
         } else {
           throw err;
         }
       } finally {
+        clearGuard();
+        signal?.removeEventListener("abort", onCallerAbort);
         // 提前收尾或异常退出时，立即释放底层 SSE 连接
         res?.body?.cancel?.().catch(() => {});
         // 仅当本次新建了会话、未处于会话复用模式、且开启了自动清理时，由同一账号清理
@@ -609,7 +726,7 @@ export async function* streamCompletion({
       if (shouldRetry) {
         const waitMs = computeBackoffMs(attempt);
         log.warn(
-          `账号「${acc.name || acc.id}」遇到可重试错误（${retryErr?.kind}），第 ${attempt + 1}/${maxRetries} 次退避 ${Math.round(waitMs)}ms：${retryErr?.message}`,
+          `账号「${acc.name || acc.id}」遇到可重试错误（${retryErr?.kind}），第 ${attempt + 1}/${maxRetries} 次退避 ${Math.round(waitMs)}ms：${retryErr?.displayMessage || retryErr?.message}`,
         );
         await _sleep(waitMs, signal);
         continue;

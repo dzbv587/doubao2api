@@ -21,7 +21,7 @@ doubao2api（/v1/chat/completions · /v1/responses · /v1/messages）
 1. **三套主流协议一站兼容**：一套服务同时暴露 `POST /v1/chat/completions`（OpenAI Chat）、`POST /v1/responses`（OpenAI Responses）、`POST /v1/messages`（Anthropic Messages）与 `GET /v1/models`，均支持流式（SSE）、非流式及 **Tools / Function Calling 协议适配**。
 2. **零第三方依赖**：`package.json` 的 `dependencies` 为 `{}`，仅基于 Node.js（≥ 20）内置模块与原生 `fetch`，无需 `npm install` 即可运行。
 3. **开箱即用的 Web 管理台**：纯静态 SPA 极简浅色界面，提供调用趋势图、从本机豆包工作客户端读取登录态、多账号积分/轮询调度、API Key 每日额度控制、多用户角色权限管理。
-4. **生产可用特性**：单账号并发信号量防风控、首字前指数退避重试与故障自动切号、实时积分探测、`SSE_REPLY_END` 提前收尾降延迟、三协议 Token 估算与 `stream_options.include_usage`、默认自动清理临时会话（不污染豆包工作历史记录）。
+4. **生产可用特性**：单账号并发信号量防风控、账号风控/频控冷却状态机、单账号最小请求间隔+随机抖动、首字超时与中途停滞守卫、流截断检测、首字前指数退避重试与故障自动切号、实时积分探测、`SSE_REPLY_END` 提前收尾降延迟、三协议 Token 估算与 `stream_options.include_usage`、默认自动清理临时会话（不污染豆包工作历史记录）。
 
 | 桌面端管理台（API Key 与接入指引） | 移动端自适应视图 |
 |---|---|
@@ -196,6 +196,12 @@ curl http://127.0.0.1:8787/v1/responses \
 | `DOB_AUTO_DELETE_CONVERSATION` | `true` | 对话结束后自动清理豆包侧临时会话 |
 | `DOB_MAX_CONCURRENCY` | `1` | 单账号最大并发数（按账号粒度信号量限流，防风控） |
 | `DOB_MAX_RETRIES` | `2` | 频控/网络抖动在首字前的最大指数退避重试次数 |
+| `DOB_RISK_COOLDOWN_MS` | `600000` | 触发风控（710022004）后账号冷却时长，期间不再请求上游 |
+| `DOB_RATE_COOLDOWN_MS` | `30000` | 触发频控（710022002 / HTTP 429）后账号冷却时长 |
+| `DOB_MIN_REQUEST_INTERVAL_MS` | `1200` | 单账号最小请求间隔（`0` 关闭），避免工具循环连续高速请求 |
+| `DOB_REQUEST_JITTER_MS` | `800` | 叠加在请求间隔上的随机抖动上限 |
+| `DOB_FIRST_TOKEN_TIMEOUT_MS` | `120000` | 等待上游首个有效输出的超时时间（`0` 关闭） |
+| `DOB_STALL_TIMEOUT_MS` | `60000` | 已有输出后中途停滞的超时时间（`0` 关闭） |
 | `DOB_TIMEOUT_MS` | `300000` | 单次上游请求超时（毫秒） |
 | `DOB_KEEPALIVE_MS` | `1800000` | 豆包登录态保活探测间隔（毫秒，`0` 关闭） |
 | `DOB_LOG_LEVEL` | `info` | 日志级别：`debug` / `info` / `warn` / `error` |

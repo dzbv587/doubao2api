@@ -7,6 +7,7 @@ import { after, test } from "node:test";
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "dob-tools-test-"));
 process.env.DOB_DATA_DIR = dataDir;
+process.env.DOB_MIN_REQUEST_INTERVAL_MS = "0";
 
 const { saveModelCache } = await import("../src/config.js");
 const { BUILTIN_MODELS } = await import("../src/upstream/models.js");

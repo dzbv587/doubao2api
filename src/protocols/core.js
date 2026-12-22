@@ -4,7 +4,7 @@
 import { resolveModel } from "../upstream/models.js";
 import { streamCompletion } from "../upstream/completion.js";
 import { UpstreamError, classifyUpstreamError } from "../upstream/client.js";
-import { getCandidateAccounts, markAccountSuccess, markAccountFailure } from "../store/accounts.js";
+import { getCandidateAccounts, getCooldownInfo, getAccountCooldown, markAccountSuccess, markAccountFailure } from "../store/accounts.js";
 import { messagesToPrompt, resolveReasoningEffort } from "../translate/request.js";
 import { normalizeTools, normalizeToolChoice, buildToolsSystemPrompt, formatToolCallTag } from "../translate/tools.js";
 import { log } from "../logger.js";
@@ -132,13 +132,26 @@ export async function* run({
   signal?.throwIfAborted();
   const candidates = account ? [account] : _getCandidates();
   if (!candidates.length) {
-    yield {
-      type: "error",
-      message: "没有可用账号，请先在管理台扫码登录或恢复已失效/耗尽账号",
-      code: "NO_ACCOUNT",
-      kind: "auth",
-      httpStatus: 503,
-    };
+    const cooling = account ? getAccountCooldown(account.id) : getCooldownInfo();
+    if (cooling) {
+      const kind = cooling.kind || "risk";
+      const untilText = new Date(cooling.until).toLocaleTimeString("zh-CN", { hour12: false });
+      yield {
+        type: "error",
+        message: `账号${cooling.name ? `「${cooling.name}」` : ""}处于${kind === "risk" ? "风控验证" : "频控"}冷却中，预计 ${untilText} 后恢复；请勿反复请求`,
+        code: kind === "risk" ? 710022004 : 710022002,
+        kind,
+        httpStatus: kind === "risk" ? 503 : 429,
+      };
+    } else {
+      yield {
+        type: "error",
+        message: "没有可用账号，请先在管理台从豆包工作客户端读取登录态，或恢复已失效/耗尽账号",
+        code: "NO_ACCOUNT",
+        kind: "auth",
+        httpStatus: 503,
+      };
+    }
     return;
   }
 
@@ -183,7 +196,7 @@ export async function* run({
           if (!committed) _markFailure(acc.id, uerr);
           yield {
             type: "error",
-            message: uerr.message,
+            message: uerr.displayMessage || uerr.message,
             code: uerr.code ?? null,
             kind: uerr.kind,
             httpStatus: uerr.httpStatus,
@@ -231,7 +244,7 @@ export async function* run({
       if (!committed) _markFailure(acc.id, uerr);
       yield {
         type: "error",
-        message: uerr.message,
+        message: uerr.displayMessage || uerr.message,
         code: uerr.code ?? null,
         kind: uerr.kind,
         httpStatus: uerr.httpStatus,
@@ -242,7 +255,7 @@ export async function* run({
 
   yield {
     type: "error",
-    message: lastErr?.message || "所有可用账号均调用失败",
+    message: lastErr?.displayMessage || lastErr?.message || "所有可用账号均调用失败",
     code: lastErr?.code ?? null,
     kind: lastErr?.kind || "upstream",
     httpStatus: lastErr?.httpStatus || 502,
