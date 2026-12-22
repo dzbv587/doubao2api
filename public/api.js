@@ -43,6 +43,14 @@ export const API = {
   resetUserPassword: (id, password) => request(`/api/admin/users/${id}/password`, { method: "POST", body: { password } }),
   setUserRole: (id, role) => request(`/api/admin/users/${id}`, { method: "PATCH", body: { role } }),
 
+  /* 请求轨迹（会话复用校验） */
+  traces: ({ limit = 30, session = "" } = {}) => {
+    const q = new URLSearchParams();
+    q.set("limit", String(limit));
+    if (session) q.set("session", session);
+    return request(`/api/admin/traces?${q.toString()}`);
+  },
+
   /* 豆包账号 */
   newQr: () => request("/api/admin/qr", { method: "POST" }),
   pollQr: (token) => request(`/api/admin/qr/${encodeURIComponent(token)}`),

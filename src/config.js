@@ -99,6 +99,15 @@ const cfg = {
 
   // 轻量请求轨迹：内存环形缓冲保留最近 N 条请求摘要（不含正文/Cookie/Key），0 关闭
   traceBufferSize: parseIntOpt(process.env.DOB_TRACE_SIZE, fileCfg.traceBufferSize, 50, { min: 0 }),
+  // 可选脱敏抓包预览（S07，默认关闭）：开启后在轨迹里保留截断+脱敏后的 prompt 预览
+  tracePayload: parseBool(process.env.DOB_TRACE_PAYLOAD, fileCfg.tracePayload ?? false),
+  // 抓包预览保留期（毫秒，默认 10 分钟；0 = 跟随轨迹缓冲生命周期）
+  tracePayloadTtlMs: parseIntOpt(
+    process.env.DOB_TRACE_PAYLOAD_TTL_MS,
+    fileCfg.tracePayloadTtlMs,
+    10 * 60 * 1000,
+    { min: 0 },
+  ),
 
   // 会话增量复用（S06）：同会话后续轮只发新增的 user/tool 消息，依赖豆包服务端按 cid 保留的上下文
   sessionReuse: parseBool(process.env.DOB_SESSION_REUSE, fileCfg.sessionReuse ?? false),

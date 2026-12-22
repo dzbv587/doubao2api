@@ -21,7 +21,7 @@ doubao2api（/v1/chat/completions · /v1/responses · /v1/messages）
 1. **三套主流协议一站兼容**：一套服务同时暴露 `POST /v1/chat/completions`（OpenAI Chat）、`POST /v1/responses`（OpenAI Responses）、`POST /v1/messages`（Anthropic Messages）与 `GET /v1/models`，均支持流式（SSE）、非流式及 **Tools / Function Calling 协议适配**。
 2. **零第三方依赖**：`package.json` 的 `dependencies` 为 `{}`，仅基于 Node.js（≥ 20）内置模块与原生 `fetch`，无需 `npm install` 即可运行。
 3. **开箱即用的 Web 管理台**：纯静态 SPA 极简浅色界面，提供调用趋势图、从本机豆包工作客户端读取登录态、多账号积分/轮询调度、API Key 每日额度控制、多用户角色权限管理。
-4. **生产可用特性**：单账号并发信号量防风控、账号风控/频控冷却状态机、单账号最小请求间隔+随机抖动、首字超时与中途停滞守卫、流截断检测、工具调用兜底重试、轻量请求轨迹（`GET /api/admin/traces`）、首字前指数退避重试与故障自动切号、实时积分探测、`SSE_REPLY_END` 提前收尾降延迟、三协议 Token 估算与 `stream_options.include_usage`、默认自动清理临时会话（不污染豆包工作历史记录）。
+4. **生产可用特性**：单账号并发信号量防风控、账号风控/频控冷却状态机、单账号最小请求间隔+随机抖动、首字超时与中途停滞守卫、流截断检测、工具调用兜底重试、轻量请求轨迹（`GET /api/admin/traces` 与管理台「请求轨迹」页：跨轮 diff、复用命中率、重建原因、可选脱敏抓包预览）、首字前指数退避重试与故障自动切号、实时积分探测、`SSE_REPLY_END` 提前收尾降延迟、三协议 Token 估算与 `stream_options.include_usage`、默认自动清理临时会话（不污染豆包工作历史记录）。
 
 | 桌面端管理台（API Key 与接入指引） | 移动端自适应视图 |
 |---|---|
@@ -209,7 +209,9 @@ curl http://127.0.0.1:8787/v1/responses \
 | `DOB_STALL_TIMEOUT_MS` | `60000` | 已有输出后中途停滞的超时时间（`0` 关闭） |
 | `DOB_TOOL_NUDGE_RETRY` | `true` | 模型首段正文声称工具接口异常/格式错误却未调用工具时，抑制该段并按纠偏提示重试一次 |
 | `DOB_THIRD_PARTY_NORMAL_CHAT` | `true` | 第三方 `person-*` 模型默认走普通对话模式，避开豆包工作自带插件/工具提示干扰本地工具调用；设 `0` 回退工作模式 |
-| `DOB_TRACE_SIZE` | `50` | 内存中保留的最近请求轨迹条数（仅摘要，不含正文与凭据；`0` 关闭） |
+| `DOB_TRACE_SIZE` | `50` | 内存中保留的最近请求轨迹条数（仅摘要与哈希，默认不含正文与凭据；`0` 关闭） |
+| `DOB_TRACE_PAYLOAD` | `false` | 可选脱敏抓包预览：在轨迹里保留截断+脱敏后的发送/全量 prompt 预览，供管理台「请求轨迹」详情查看 |
+| `DOB_TRACE_PAYLOAD_TTL_MS` | `600000` | 抓包预览保留期（毫秒，`0` 跟随内存缓冲生命周期）；过期后读取轨迹时自动丢弃 |
 | `DOB_SESSION_REUSE` | `false` | 会话增量复用：同会话后续轮只发新增 user/tool 消息（需客户端稳定携带会话标识；默认关闭，验证后再开） |
 | `DOB_SESSION_TTL_MS` | `1800000` | 会话复用记录空闲过期时长（毫秒，`0` 关闭过期）；过期后下一轮全量重建并删旧上游会话 |
 | `DOB_SESSION_MAX` | `20` | 最多保留的会话复用记录条数，超出后淘汰最久未用的会话并清理其上游会话 |

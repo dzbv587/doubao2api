@@ -29,6 +29,7 @@ import {
   acquireConversationLock,
 } from "../store/conversations.js";
 import { normalizeTools, normalizeToolChoice, buildToolsSystemPrompt, formatToolCallTag } from "../translate/tools.js";
+import { shortHash, buildTracePayload } from "../trace.js";
 import { log } from "../logger.js";
 
 const FAILOVER_KINDS = new Set(["auth", "risk", "rate", "exhausted", "transport"]);
@@ -167,6 +168,8 @@ export async function* run({
   sessionKey = "",
   allowSessionReuse = true,
   trace = null,
+  allowedToolNames = [],
+  toolsEnabled = false,
   // 供单测注入的依赖钩子
   _getCandidates = getCandidateAccounts,
   _streamCompletion = streamCompletion,
@@ -182,6 +185,23 @@ export async function* run({
       trace?.update?.(patch);
     } catch {}
   };
+  // S07：每轮都记录可跨轮对比的元信息（哈希/条数/工具清单），与是否开启复用无关
+  const fullTokensApprox = estimateTokens(prompt || "");
+  traceUpdate({
+    modelKey,
+    promptHash: prompt ? shortHash(prompt, 16) : null,
+    systemHash: promptPlan?.systemHash ? String(promptPlan.systemHash).slice(0, 12) : null,
+    inputCount: promptPlan?.inputs?.length ?? 0,
+    promptChars: prompt?.length ?? 0,
+    promptTokensApprox: fullTokensApprox,
+    // 未开启复用时默认按全量发送计；开启后由下方 sessionManaged 块覆盖为真实增量值
+    fullPromptChars: prompt?.length ?? 0,
+    fullPromptTokensApprox: fullTokensApprox,
+    sentPromptChars: prompt?.length ?? 0,
+    sentPromptTokensApprox: fullTokensApprox,
+    toolsEnabled: Boolean(toolsEnabled),
+    toolNames: Array.isArray(allowedToolNames) ? allowedToolNames.slice(0, 40) : [],
+  });
   const cleanupConversation = (cid, accountId) => {
     const id = String(cid || "").trim();
     if (!id || id === "0") return;
@@ -270,6 +290,7 @@ export async function* run({
       let committed = false;
       let failedBeforeCommit = false;
       activeAccount = acc;
+      traceUpdate({ accountId: acc.id || null });
       let attemptCid = "";
 
       let text = prompt;
@@ -301,6 +322,9 @@ export async function* run({
           sentPromptChars: text.length,
           sentPromptTokensApprox: estimateTokens(text),
         });
+      }
+      if (config.tracePayload) {
+        traceUpdate({ tracePayload: buildTracePayload({ fullPrompt: prompt, sentPrompt: text }) });
       }
 
       try {
@@ -422,6 +446,7 @@ export async function* run({
       httpStatus: lastErr?.httpStatus || 502,
     };
   } finally {
+    if (finalCid) traceUpdate({ conversationId: finalCid });
     if (sessionManaged) {
       try {
         if (completed && finalCid) {

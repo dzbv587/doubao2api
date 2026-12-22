@@ -16,6 +16,13 @@ const state = {
   me: null,            // 当前登录用户
   route: "overview",
   overviewTimer: null,
+  tracesData: null,     // /api/admin/traces 响应
+  tracesLoading: false,
+  tracesError: "",
+  tracesSession: "",
+  tracesLimit: 30,
+  tracesTimer: null,
+  tracesSignature: "",
   loginUser: "",
   loginError: "",
   loginBusy: false,
@@ -26,6 +33,7 @@ const ALL_ROUTES = [
   { id: "accounts", label: "账号", icon: "users" },
   { id: "keys", label: "API Key", icon: "key" },
   { id: "users", label: "用户", icon: "shield", adminOnly: true },
+  { id: "traces", label: "请求轨迹", icon: "activity", adminOnly: true },
   { id: "settings", label: "设置", icon: "settings" },
 ];
 
@@ -34,6 +42,7 @@ const DESCS = {
   accounts: "从客户端读取登录态、多账号调度与积分管理",
   keys: "创建、启停与配额控制",
   users: "系统用户与角色管理（仅管理员）",
+  traces: "会话复用命中、重建原因与跨轮 diff（默认不含正文）",
   settings: "密码安全与运行环境",
 };
 
@@ -57,6 +66,8 @@ async function boot() {
     state.route = routeFromHash();
     renderShell();
     startOverviewPolling();
+    startTracesPolling();
+    if (state.route === "traces") loadTraces({ silent: true });
   } else {
     renderAuth();
   }
@@ -152,6 +163,8 @@ function renderAuth() {
       if (!location.hash) history.replaceState(null, "", "#/" + state.route);
       renderShell();
       startOverviewPolling();
+      startTracesPolling();
+      if (state.route === "traces") loadTraces({ silent: true });
       toast(`欢迎回来，${state.me?.username || ""}`);
     } catch (err) {
       state.loginBusy = false;
@@ -273,11 +286,17 @@ window.addEventListener("hashchange", () => {
   window.scrollTo(0, 0);
   syncHeader();
   renderPage({ animate: true });
+  if (state.route === "traces") loadTraces({ silent: true });
 });
 
 async function doLogout() {
   await API.logout().catch(() => {});
   stopOverviewPolling();
+  stopTracesPolling();
+  state.tracesData = null;
+  state.tracesSignature = "";
+  state.tracesError = "";
+  state.tracesSession = "";
   closeModal();
   state.authed = false;
   state.data = null;
@@ -311,6 +330,8 @@ function renderPage({ animate = false } = {}) {
       state.me?.role === "admin"
         ? `<button class="btn btn-primary btn-sm" type="button" data-act="new-user">${icon("plus")}<span>添加用户</span></button>`
         : "",
+    traces: `
+      <button class="btn btn-ghost btn-sm" type="button" data-act="refresh-traces">${icon("refresh")}<span>刷新</span></button>`,
     settings: "",
   };
 
@@ -322,6 +343,7 @@ function renderPage({ animate = false } = {}) {
       accounts: pageAccounts,
       keys: pageKeys,
       users: pageUsers,
+      traces: pageTraces,
       settings: pageSettings,
     }[state.route]?.() || "";
 
@@ -791,6 +813,330 @@ function pageUsers() {
   </div>`;
 }
 
+/* ---------- 请求轨迹（S07） ---------- */
+
+const REBUILD_REASON_LABEL = {
+  no_session: "首次请求",
+  missing_cid: "缺少上游会话",
+  expired: "会话过期",
+  prefix_mismatch: "历史前缀不一致",
+  system_changed: "系统提示/工具变化",
+  no_new_messages: "没有新消息",
+  empty_delta: "无可发送增量",
+  model_changed: "切换模型",
+  account_changed: "切换账号",
+  reuse_disabled: "复用已关闭",
+  unknown: "未知原因",
+};
+
+function traceReasonLabel(reason) {
+  return REBUILD_REASON_LABEL[reason] || reason || "—";
+}
+
+function fmtPct(v) {
+  if (v == null || !Number.isFinite(Number(v))) return "—";
+  return `${Math.round(Number(v) * 1000) / 10}%`;
+}
+
+function traceClock(value) {
+  if (!value) return "—";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "—";
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((x) => String(x).padStart(2, "0")).join(":");
+}
+
+function traceDateTime(value) {
+  if (!value) return "—";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "—";
+  return `${d.getMonth() + 1}/${d.getDate()} ${traceClock(value)}`;
+}
+
+function traceStatusBadge(tr) {
+  const status = tr.status || "running";
+  if (status === "ok") return `<span class="badge badge-ok">成功</span>`;
+  if (status === "error") return `<span class="badge badge-err">失败</span>`;
+  if (status === "aborted") return `<span class="badge badge-warn">中断</span>`;
+  return `<span class="badge">进行中</span>`;
+}
+
+function traceReuseBadge(tr) {
+  if (tr.reuseHit === true) {
+    const delta = tr.deltaInputs != null ? `增量 ${tr.deltaInputs}` : "";
+    return `<span class="badge badge-ok">复用命中</span>${delta ? `<span class="trace-dim">${delta}</span>` : ""}`;
+  }
+  if (tr.reuseHit === false) {
+    return `<span class="badge badge-warn">全量重建</span><span class="trace-dim">${escapeHtml(traceReasonLabel(tr.rebuildReason))}</span>`;
+  }
+  return `<span class="trace-dim">未参与复用</span>`;
+}
+
+function traceStatCard(ic, label, value, sub) {
+  return `
+  <div class="stat">
+    <div class="stat-top">
+      <div class="label">${label}</div>
+      <div class="stat-icon">${icon(ic)}</div>
+    </div>
+    <div class="value trace-stat-value">${escapeHtml(String(value))}</div>
+    <div class="sub">${escapeHtml(sub)}</div>
+  </div>`;
+}
+
+function traceRow(tr) {
+  const model = tr.modelKey || tr.model || tr.modelRequested || "—";
+  const sess = tr.sessionKey ? tr.sessionKey.replace(/^hdr:/, "") : "手动 / 无会话键";
+  const sent = tr.sentPromptTokensApprox ?? tr.promptTokensApprox;
+  const full = tr.fullPromptTokensApprox ?? tr.promptTokensApprox;
+  const delta =
+    tr.deltaMessages == null ? (tr.sessionDiff?.hasPrev === false ? "首轮" : "—") : `${tr.deltaMessages >= 0 ? "+" : ""}${tr.deltaMessages} 条`;
+  const meta = [
+    tr.toolsEnabled ? `工具 ${tr.toolNames?.length ?? 0}` : "无工具",
+    tr.reasoningEffort != null ? `档位 ${tr.reasoningEffort}` : "",
+    tr.stream ? "流式" : "非流式",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return `
+  <div class="trace-row" data-act="open-trace" data-id="${tr.id}" role="button" tabindex="0" title="点击查看本轮 vs 上一轮">
+    <div class="mono trace-cell-time">${traceClock(tr.startedAt)}</div>
+    <div class="trace-cell-status">${traceStatusBadge(tr)}<span class="trace-proto">${escapeHtml(tr.protocol || "")}</span></div>
+    <div class="trace-cell-model">
+      <span class="trace-model-name">${escapeHtml(model)}</span>
+      <span class="trace-dim">${escapeHtml(meta)}</span>
+    </div>
+    <div class="trace-cell-session">
+      <span class="mono trace-session" title="${escapeHtml(tr.sessionKey || "")}">${escapeHtml(sess)}</span>
+      <div class="trace-reuse">${traceReuseBadge(tr)}</div>
+    </div>
+    <div class="trace-cell-tokens">
+      <span class="knum">${fmtNum(sent ?? 0)}<span class="ksub"> / ${fmtNum(full ?? 0)}</span></span>
+      <div class="trace-dim">本轮 diff ${escapeHtml(delta)}</div>
+    </div>
+    <div class="mono trace-cell-ms">${tr.durationMs != null ? `${tr.durationMs}ms` : "—"}</div>
+  </div>`;
+}
+
+function pageTraces() {
+  if (state.me?.role !== "admin") {
+    return `<div class="section"><div class="empty"><div class="empty-icon">${icon("shield")}</div><div class="empty-title">需要管理员权限</div></div></div>`;
+  }
+  const d = state.tracesData;
+  if (!d) {
+    if (state.tracesError) {
+      return `<div class="section"><div class="empty"><div class="empty-icon">${icon("alert")}</div><div class="empty-title">轨迹加载失败</div><div>${escapeHtml(state.tracesError)}</div></div></div>`;
+    }
+    return `<div class="section"><div class="empty"><div class="empty-icon">${icon("activity")}</div><div class="empty-title">正在加载轨迹…</div></div></div>`;
+  }
+
+  const traces = d.traces || [];
+  const stats = d.stats || {};
+  const reasonEntries = Object.entries(stats.rebuildReasons || {}).sort((a, b) => b[1] - a[1]);
+  const reasonsText = reasonEntries.length ? reasonEntries.map(([k, v]) => `${traceReasonLabel(k)} ×${v}`).join(" · ") : "无重建";
+
+  const statsHtml = `
+  <div class="stat-grid trace-stat-grid">
+    ${traceStatCard("activity", "窗口请求", stats.total ?? 0, `成功 ${stats.ok ?? 0} · 失败 ${stats.error ?? 0} · 中断 ${stats.aborted ?? 0}`)}
+    ${traceStatCard("zap", "复用命中率", fmtPct(stats.reuseHitRate), `命中 ${stats.reuseHit ?? 0} · 重建 ${stats.reuseMiss ?? 0}`)}
+    ${traceStatCard("layers", "估算发送 / 全量 tokens", `${fmtNum(stats.sentTokensApprox)} / ${fmtNum(stats.fullTokensApprox)}`, `估算节省 ${fmtPct(stats.savedRatio)}（${fmtNum(stats.savedTokensApprox)} tokens）`)}
+    ${traceStatCard("clock", "重建原因 · 会话", reasonsText, `${stats.sessions ?? 0} 个会话 · 最近 ${state.tracesLimit} 条缓冲`)}
+  </div>`;
+
+  const filterBar = state.tracesSession
+    ? `<div class="trace-filter-bar">
+        <span class="badge badge-brand">筛选会话：<span class="mono">${escapeHtml(state.tracesSession)}</span></span>
+        <button class="btn btn-sm btn-ghost" type="button" data-act="clear-trace-session">${icon("x")}<span>清除筛选</span></button>
+        <span class="trace-dim">当前显示 ${traces.length} 条</span>
+      </div>`
+    : "";
+
+  const table = traces.length
+    ? `<div class="trace-table">
+        <div class="trace-head">
+          <div>时间</div>
+          <div>状态 / 协议</div>
+          <div>模型 / 请求</div>
+          <div>会话 / 复用</div>
+          <div>tokens 发/全 · diff</div>
+          <div>耗时</div>
+        </div>
+        ${traces.map(traceRow).join("")}
+      </div>`
+    : `<div class="empty">
+        <div class="empty-icon">${icon("activity")}</div>
+        <div class="empty-title">${state.tracesSession ? "该会话暂无轨迹" : "暂无请求轨迹"}</div>
+        <div>发起一次模型请求后，这里会显示每轮的复用命中、重建原因与跨轮 diff</div>
+      </div>`;
+
+  return `
+  ${statsHtml}
+  <div class="section section-flush">
+    <div class="section-head trace-section-head">
+      <div>
+        <h3>最近请求</h3>
+        <div class="sub">点击任意一行查看「本轮 vs 上一轮」详情${d.payloadEnabled ? "；已开启脱敏抓包预览" : "；正文默认不入轨迹"}</div>
+      </div>
+      <div class="spacer"></div>
+      <span class="badge ${d.payloadEnabled ? "badge-warn" : ""}">${d.payloadEnabled ? `抓包预览开启 · TTL ${Math.round((d.payloadTtlMs || 0) / 1000)}s` : "正文不入轨迹"}</span>
+    </div>
+    ${filterBar}
+    ${table}
+  </div>`;
+}
+
+function traceDiffCell(label, valueHtml) {
+  return `<div class="trace-diff-cell"><div class="trace-diff-label">${escapeHtml(label)}</div><div class="trace-diff-value">${valueHtml}</div></div>`;
+}
+
+function openTraceModal(id) {
+  const tr = (state.tracesData?.traces || []).find((x) => x.id === id);
+  if (!tr) return toast("该轨迹已被挤出缓冲区", "err");
+
+  const model = tr.modelKey || tr.model || tr.modelRequested || "—";
+  const kv = [
+    ["请求", `#${tr.id} · ${traceDateTime(tr.startedAt)}`],
+    ["协议 / 路径", `${tr.protocol || ""} ${tr.path || ""}`],
+    ["状态", `${tr.status || "—"}${tr.httpStatus ? ` · HTTP ${tr.httpStatus}` : ""}${tr.error ? ` · ${tr.error}` : ""}`],
+    ["耗时", tr.durationMs != null ? `${tr.durationMs}ms` : "—"],
+    ["模型", `${model}${tr.responseModel && tr.responseModel !== model ? ` → ${tr.responseModel}` : ""}`],
+    ["思考档位 / 流式", `${tr.reasoningEffort ?? "—"} · ${tr.stream ? "流式" : "非流式"}`],
+    ["会话键", tr.sessionKey || "（无）"],
+    ["会话键来源", tr.sessionKeySource || "—"],
+    ["上游 cid", tr.conversationId || "—"],
+    ["账号", tr.accountId || "—"],
+    ["输入条数 / messages", `${tr.inputCount ?? "—"} / ${tr.messages ?? "—"}`],
+    ["prompt 字符", tr.promptChars ?? "—"],
+    ["prompt 哈希", tr.promptHash || "—"],
+    ["系统提示哈希", tr.systemHash || "—"],
+    ["工具", tr.toolsEnabled ? (tr.toolNames || []).join("、") || "（已启用）" : "未启用"],
+  ];
+  const kvHtml = `<div class="trace-kv">${kv
+    .map(([k, v]) => `<div class="trace-kv-item"><span class="trace-kv-k">${escapeHtml(k)}</span><span class="trace-kv-v ${/哈希|路径|键|cid|账号|会话/.test(k) ? "mono" : ""}">${escapeHtml(String(v ?? "—"))}</span></div>`)
+    .join("")}</div>`;
+
+  const reuseHtml = `<div class="trace-section-title">会话复用（S06）</div>
+    <div class="trace-kv">
+      <div class="trace-kv-item"><span class="trace-kv-k">结果</span><span class="trace-kv-v">${
+        tr.reuseHit === true
+          ? '<span class="badge badge-ok">增量复用命中</span>'
+          : tr.reuseHit === false
+            ? `<span class="badge badge-warn">全量重建</span> <span class="trace-dim">${escapeHtml(traceReasonLabel(tr.rebuildReason))}</span>`
+            : "未参与自动复用"
+      }</span></div>
+      <div class="trace-kv-item"><span class="trace-kv-k">复用 / 增量</span><span class="trace-kv-v">${tr.reusedInputCount ?? 0} 条已复用 · 本轮发送 ${tr.deltaInputs ?? "—"} 条输入</span></div>
+      <div class="trace-kv-item"><span class="trace-kv-k">发送 / 全量</span><span class="trace-kv-v">${tr.sentPromptChars ?? "—"} / ${tr.fullPromptChars ?? "—"} 字符 · ${tr.sentPromptTokensApprox ?? "—"} / ${tr.fullPromptTokensApprox ?? "—"} 估算 tokens</span></div>
+      <div class="trace-kv-item"><span class="trace-kv-k">其他标记</span><span class="trace-kv-v">${[
+        tr.toolNudgeRetry ? `工具纠偏重试（${tr.toolNudgeReason || "未知"}）` : "",
+        tr.finishReason ? `finish=${tr.finishReason}` : "",
+        tr.textLength != null ? `输出 ${tr.textLength} 字符` : "",
+        tr.toolCalls != null ? `工具调用 ${tr.toolCalls} 次` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ") || "—"}</span></div>
+    </div>`;
+
+  let diffHtml;
+  const df = tr.sessionDiff;
+  if (!df || !df.hasPrev) {
+    diffHtml = `<div class="trace-diff-empty">${
+      tr.sessionKey ? "该会话首轮（或无同 sessionKey 的成功历史可对比）" : "无自动会话键，不参与跨轮 diff"
+    }</div>`;
+  } else {
+    const stateBadge = (changed) => (changed ? '<span class="badge badge-warn">变化</span>' : '<span class="badge badge-ok">一致</span>');
+    const signed = (n) => `${n >= 0 ? "+" : ""}${n}`;
+    const toolsDelta = [
+      df.toolsAdded?.length ? `新增：${df.toolsAdded.join("、")}` : "",
+      df.toolsRemoved?.length ? `移除：${df.toolsRemoved.join("、")}` : "",
+    ]
+      .filter(Boolean)
+      .join("；");
+    diffHtml = `<div class="trace-diff-grid">
+      ${traceDiffCell("轮次", `第 ${df.turn} 轮 · 对比 #${df.prevTraceId ?? "—"} <span class="trace-dim">${df.prevAt ? traceClock(df.prevAt) : ""}</span>`)}      ${traceDiffCell("输入条数", `${df.prevInputCount ?? "—"} → ${df.inputCount ?? "—"}（${signed(df.deltaMessages)}）`)}
+      ${traceDiffCell("原始 messages", `${df.prevRawMessages ?? "—"} → ${df.rawMessages ?? "—"}（${signed(df.deltaPayloadMessages)}）`)}
+      ${traceDiffCell("prompt 字符", `${df.prevPromptChars ?? "—"} → ${df.promptChars ?? "—"}（${signed(df.deltaPromptChars)}）`)}
+      ${traceDiffCell("上游 cid", `<span class="mono">${escapeHtml(df.prevCid || "—")} → ${escapeHtml(tr.conversationId || "—")}</span> ${stateBadge(df.cidChanged)}`)}
+      ${traceDiffCell("模型", `<span class="mono">${escapeHtml(df.prevModelKey || "—")} → ${escapeHtml(tr.modelKey || model)}</span> ${stateBadge(df.modelChanged)}`)}
+      ${traceDiffCell("账号", `<span class="mono">${escapeHtml(df.prevAccountId || "—")} → ${escapeHtml(tr.accountId || "—")}</span> ${stateBadge(df.accountChanged)}`)}
+      ${traceDiffCell("系统提示", stateBadge(df.systemChanged))}
+      ${traceDiffCell("工具清单", `${df.prevToolsCount} → ${df.toolsCount} 项 ${stateBadge(df.toolsChanged)}${toolsDelta ? ` <span class="trace-dim">${escapeHtml(toolsDelta)}</span>` : ""}`)}
+      ${traceDiffCell("prompt 哈希", `<span class="mono">${escapeHtml(df.prevPromptHash || "—")} → ${escapeHtml(tr.promptHash || "—")}</span> ${df.promptHashChanged ? '<span class="badge badge-brand">新一轮</span>' : stateBadge(false)}`)}
+    </div>`;
+  }
+
+  let payloadHtml = "";
+  if (tr.tracePayload) {
+    payloadHtml = `<div class="trace-section-title">脱敏抓包预览 <span class="trace-dim">${tr.tracePayload.expiresAt ? `至 ${traceDateTime(tr.tracePayload.expiresAt)} 过期` : "跟随缓冲"}</span></div>
+      <div class="trace-dim">本轮实际发送（${tr.tracePayload.sentChars} 字符，已截断脱敏）</div>
+      <pre class="trace-pre">${escapeHtml(tr.tracePayload.sentPreview || "")}</pre>
+      <div class="trace-dim">全量 prompt（${tr.tracePayload.fullChars} 字符，已截断脱敏）</div>
+      <pre class="trace-pre">${escapeHtml(tr.tracePayload.fullPreview || "")}</pre>`;
+  }
+
+  const sessionKey = tr.sessionKey || "";
+  modal({
+    title: `请求 #${tr.id}`,
+    desc: `${tr.status || "—"} · ${model} · ${traceDateTime(tr.startedAt)}`,
+    size: "lg",
+    body: `
+      <div class="trace-detail">
+        ${kvHtml}
+        <div class="trace-section-title">本轮 vs 上一轮（同 sessionKey）</div>
+        ${diffHtml}
+        ${reuseHtml}
+        ${payloadHtml}
+      </div>`,
+    actions: [
+      ...(sessionKey
+        ? [
+            {
+              label: "筛选该会话",
+              onClick: ({ close }) => {
+                state.tracesSession = sessionKey;
+                state.tracesSignature = "";
+                close();
+                loadTraces();
+              },
+            },
+          ]
+        : []),
+      { label: "关闭", kind: "ghost", onClick: ({ close }) => close() },
+    ],
+  });
+}
+
+async function loadTraces({ silent = false } = {}) {
+  if (state.tracesLoading) return;
+  state.tracesLoading = true;
+  try {
+    const data = await API.traces({ limit: state.tracesLimit, session: state.tracesSession });
+    const sig = JSON.stringify({ t: data.traces, s: data.stats, p: data.payloadEnabled, q: data.sessionKey });
+    const changed = sig !== state.tracesSignature;
+    state.tracesData = data;
+    state.tracesError = "";
+    state.tracesSignature = sig;
+    if (state.route === "traces" && (changed || !silent)) renderPage({ animate: false });
+  } catch (e) {
+    if (e.code === 401) return doLogout();
+    state.tracesError = e.message || "加载失败";
+    if (state.route === "traces" && !silent) renderPage({ animate: false });
+  } finally {
+    state.tracesLoading = false;
+  }
+}
+
+function startTracesPolling() {
+  stopTracesPolling();
+  state.tracesTimer = setInterval(() => {
+    if (!state.authed || document.hidden || state.route !== "traces") return;
+    loadTraces({ silent: true }).catch(() => {});
+  }, 5000);
+}
+
+function stopTracesPolling() {
+  if (state.tracesTimer) clearInterval(state.tracesTimer);
+  state.tracesTimer = null;
+}
+
 /* ---------- 设置 ---------- */
 
 function pageSettings() {
@@ -932,6 +1278,18 @@ async function onContentClick(e) {
     case "reset-pwd":
       openResetPasswordModal(t.dataset.id, t.dataset.name);
       break;
+    case "refresh-traces":
+      await loadTraces({ manual: true });
+      toast("轨迹已刷新");
+      break;
+    case "open-trace":
+      openTraceModal(Number(t.dataset.id));
+      break;
+    case "clear-trace-session":
+      state.tracesSession = "";
+      state.tracesSignature = "";
+      await loadTraces();
+      break;
     case "logout":
       await doLogout();
       break;
@@ -952,6 +1310,8 @@ async function refreshData({ manual = false } = {}) {
     state.me = state.data.me || state.me;
     syncSidebarStatus();
     if (manual || !isUserEditing()) {
+      // 轨迹页由自己的轮询刷新，概览轮询不重绘该页
+      if (state.route === "traces" && !manual) return;
       renderPage({ animate: false });
       syncHeader();
     }

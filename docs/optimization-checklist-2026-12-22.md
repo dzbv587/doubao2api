@@ -25,7 +25,7 @@
 | 4 | S04 | P0 | pi 思考档位配置（已完成） | pi 配置 | 已完成 |
 | 5 | S05 | P0 | pi 展示名配置（已完成） | pi 配置 | 已完成 |
 | 6 | S06 | P0 | 网关会话增量复用 | 代码+配置 | 已完成 |
-| 7 | S07 | P0 | 轨迹 diff 与复用校验 | 代码+UI | 待办 |
+| 7 | S07 | P0 | 轨迹 diff 与复用校验 | 代码+UI | 已完成 |
 | 8 | S08 | P0 | 复用放量与 pi 实测观察 | 实测 | 待办 |
 | 9 | S09 | P1 | 确定性上下文裁剪 | 代码+配置 | 待办 |
 | 10 | S10 | P2 | Host/Origin 安全闸门 | 代码+配置 | 待办 |
@@ -154,7 +154,7 @@
 
 ## S07（P0）轨迹 diff 与复用校验
 
-- [ ] 完成
+- [x] 完成
 - 目标：复用是否命中、是否误重建、风控原因一眼可见（替代手工抓包）。
 - 当前值：`src/trace.js` 仅单请求元数据（模型/工具/耗时/错误/输出长度），无跨轮对比。
 - 目标值：per-session 记录上一轮 `promptHash/消息数/工具清单/cid`；trace 增加 `reuseHit/rebuildReason/deltaMessages`；管理台或 `/api/admin/traces` 详情显示「本轮 vs 上一轮」；可选脱敏抓包开关 `DOB_TRACE_PAYLOAD`（默认 false，带保留期）。
@@ -162,7 +162,19 @@
 - 修改前后对比：排障从「抓包+复现」变为「看 trace diff」。
 - 验证方式：单测 diff 计算；HTTP 端到端确认正文不入轨迹（已有用例扩展）；管理台查看。
 - 回滚：删除 commit；`DOB_TRACE_PAYLOAD=0`。
-- 实测观察记录：待填（测试条件/实际表现/指标变化/异常情况/后续调整建议）。
+- 落地实现：
+  - `src/trace.js`：新增每会话成功快照（`Map` 上限 200，失败/中断轮不推进）；`computeTraceDiff(prev, cur)` 计算 `turn/deltaMessages/deltaPayloadMessages/deltaPromptChars/promptHashChanged/cidChanged/modelChanged/accountChanged/systemChanged/toolsChanged/toolsAdded/toolsRemoved`；`finish()` 写入 `sessionDiff` 与顶层 `deltaMessages/turn`；新增 `summarizeTraces()`（总请求/成功失败中断、复用命中率、重建原因分布、估算发送/全量/节省 tokens）；`listTraces(limit,{sessionKey})` 支持会话过滤与过期抓包预览丢弃；`shortHash`/`redactTraceText`/`buildTracePayload`（sk-/Bearer/authorization/cookie/password/邮箱脱敏 + 截断 + TTL）。
+  - `src/protocols/core.js`：run 开头统一写入 `modelKey/promptHash(16)/systemHash(12)/inputCount/promptChars/promptTokensApprox/full/sent/工具清单`（与是否开复用无关）；每轮写入 `accountId`；`finalCid` 统一写回 `conversationId`；开启 `DOB_TRACE_PAYLOAD` 时写入脱敏预览。
+  - `src/config.js`：新增 `DOB_TRACE_PAYLOAD=false`、`DOB_TRACE_PAYLOAD_TTL_MS=600000`。
+  - `src/server.js`：`/api/admin/traces` 支持 `?session=`（精确匹配会话键）与 `?limit=`，响应增加 `stats/payloadEnabled/payloadTtlMs/sessionKey`。
+  - 管理台：新增管理员页「请求轨迹」（`/api/admin/traces` 5s 轮询、刷新按钮）：统计卡片（窗口请求、复用命中率、估算发送/全量 tokens、重建原因分布）、请求表格（时间/状态/协议/模型/会话与复用/发送·全量 tokens 与 deltaMessages/耗时）、会话筛选；点击行弹窗显示基础信息、会话复用详情、「本轮 vs 上一轮」diff 格、脱敏抓包预览（若有），并支持“筛选该会话”。
+  - 新增 `test/trace-diff.test.js`（7 例：diff 计算、快照/失败不推进/新会话、过滤与 TTL 丢弃、汇总统计、run 集成、HTTP 端到端含会话过滤与正文不入轨迹、脱敏）与 `test/trace-payload.test.js`（2 例：开启时的 TTL 与脱敏预览、run 集成）；README 补环境变量与管理台说明。
+- 实测观察记录：
+  - 测试条件：① 单测：2026-12-22 全量 `node --test` **125/125 通过**（原 116 + 新增 9）；② 真实上游：2026-12-22 17:10，独立测试网关 `127.0.0.1:8790`（`DOB_DATA_DIR=.workbuddy/tmp/s07-data`、`DOB_SESSION_REUSE=1`、`DOB_TRACE_PAYLOAD=1`、`DOB_KEEPALIVE_MS=0`），账号 用户0612610995（副本），模型 `person-deepseek-v4-1-flash-261017`（普通对话模式），非流式 2 轮，请求头 `x-session-affinity: s07-live-1797930602019`，`reasoning_effort=low`，轮间隔 2.5s；③ 界面：无头 Chrome 1440×1000 登录临时管理员 `s07admin`，查看 `#/traces` 与详情弹窗。
+  - 实际表现：**符合预期**。轮 1 `reuseHit=false/rebuildReason=no_session`，回复 `OK`；轮 2 `reuseHit=true`，回复 `灰色考拉`，上游 cid 两轮均为 `38461473588206594`；轮 2 `deltaMessages=1`、`deltaPayloadMessages=2`、`inputCount 1→2`、`promptChars 16→49`、cid/模型/账号/系统提示/工具清单均「一致」，`promptHash` 已更新并标记「新一轮」；`/api/admin/traces` 返回 `stats={total:2,ok:2,reuseHit:1,reuseMiss:1,reuseHitRate:0.5,rebuildReasons:{no_session:1},sentTokensApprox:26,fullTokensApprox:49,savedTokensApprox:23,savedRatio:0.469}`，`?session=hdr:...` 精确返回 2 条；界面渲染统计卡片、2 行请求、复用徽标与「本轮 vs 上一轮」弹窗，抓包预览显示已脱敏文本（本轮发送为轮 2 增量 13 字符）。
+  - 指标变化：新增 9 个测试用例；轮 1/轮 2 耗时 3567ms / 3909ms；轮 2 估算省 23/49 tokens（46.9%，仅 2 轮演示口径，不代表长会话）；默认路径 `payloadEnabled=false`（HTTP 用例确认轨迹 JSON 不含用户正文）。
+  - 异常情况：无 710022004/710022002，账号 status=ok 无冷却；测试会话已 `batch_delete` 删除、临时数据目录与 Chrome 配置已清理；生产网关已重启（后台任务 `HS7rQu`，HTTP 200）**仍保持复用关闭、抓包预览关闭**。顺手修复：非流式请求响应头此前不带 `x-doubao-conversation-id`（轨迹里仍能拿到 cid，不影响 diff）；弹窗原始 ISO 时间已改为本地时间显示。
+  - 后续调整建议：S08 放量前先用本页观察 pi 日常请求的 `复用命中率` 与 `重建原因`（重点看 `prefix_mismatch`/`expired` 比例）；若需要临时看 prompt 内容可设 `DOB_TRACE_PAYLOAD=1` 并注意 TTL；后续可考虑把 `rebuildReasons` 分页或按会话展开。
 
 ## S08（P0）复用放量与 pi 实测观察
 

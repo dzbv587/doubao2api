@@ -14,7 +14,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { config } from "./config.js";
 import { log } from "./logger.js";
-import { startTrace, listTraces } from "./trace.js";
+import { startTrace, listTraces, summarizeTraces } from "./trace.js";
 import { listModels } from "./upstream/models.js";
 import { checkAuth, fetchAccountCredits } from "./upstream/client.js";
 import { verifyKey, recordUsage, listKeys, createKey, deleteKey, setKeyEnabled } from "./store/apikeys.js";
@@ -324,14 +324,23 @@ async function handleAdmin(req, res, path) {
   if (!me) return sendJson(res, 401, { error: "未登录" });
   const isAdmin = me.role === "admin";
 
-  /* ---- 轻量请求轨迹（内存最近 N 条，不含正文/凭据） ---- */
+  /* ---- 轻量请求轨迹（内存最近 N 条，不含正文/凭据；可选脱敏抓包预览） ---- */
   if (path === "/api/admin/traces" && req.method === "GET") {
     let limit = 20;
+    let sessionKey = "";
     try {
-      const q = new URL(req.url, "http://localhost").searchParams.get("limit");
+      const sp = new URL(req.url, "http://localhost").searchParams;
+      const q = sp.get("limit");
       if (q != null) limit = Number(q) || 20;
+      sessionKey = String(sp.get("session") || "").trim().slice(0, 80);
     } catch {}
-    return sendJson(res, 200, { traces: listTraces(limit) });
+    return sendJson(res, 200, {
+      traces: listTraces(limit, { sessionKey }),
+      stats: summarizeTraces(),
+      payloadEnabled: Boolean(config.tracePayload),
+      payloadTtlMs: config.tracePayloadTtlMs,
+      sessionKey: sessionKey || null,
+    });
   }
 
   /* ---- 概览 ---- */
