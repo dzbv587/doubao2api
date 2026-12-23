@@ -45,32 +45,50 @@
 
 ## 3. 上游消息结构
 
-在 `content_block` 的 `text_block` 之后追加附件块（字段以同类项目字段为参考，Phase 0 实测校准）：
+在 `content_block` 中把附件块放在 `text_block` **之前**（2026-12-23 实测结构）：
 
 ```json
 {
   "block_type": 10052,
   "content": {
     "attachment_block": {
-      "type": 1,
-      "identifier": "1",
-      "image": {
-        "uri": "tos-cn-i-a9rns2rl98/<hash>.png",
-        "image_ori": { "width": 0, "height": 0, "format": "png" }
-      },
-      "parse_state": 0,
-      "review_state": 1,
-      "upload_status": 1,
-      "progress": 100
-    }
+      "attachments": [
+        {
+          "type": 1,
+          "identifier": "<uuid>",
+          "image": {
+            "name": "image-1.png",
+            "uri": "ocean-cloud-tos/pages_upload_image_<uuid>.png",
+            "image_ori": {
+              "url": "<get_file_url 返回的 CDN URL>",
+              "width": 1568,
+              "height": 1045,
+              "format": "png",
+              "url_formats": {}
+            }
+          },
+          "parse_state": 0,
+          "review_state": 0
+        }
+      ]
+    },
+    "pc_event_block": ""
   },
   "block_id": "<uuid>",
   "parent_id": "",
   "meta_info": [],
-  "extra_info": {},
-  "append_fields": []
+  "append_fields": [],
+  "is_finish": true,
+  "patch_type": 2
 }
 ```
+
+**实测确认的上传流程（两步）**：
+
+1. `POST /samantha/pages/upload_image?<buildQuery>`（multipart：`data` 文件 + `file_type` 扩展名；请求头带账号 Cookie、`x-tt-passport-csrf-token`、`Origin/Referer=https://www.doubao.com`）→ 返回 `data.uri`（短名）与 `data.url`。
+2. `POST /alice/message/get_file_url?<buildQuery>`，body `{"uris":[短uri],"type":"image","format":"png","expire_second":3600}` → 返回 `file_urls[0].uri`（`ocean-cloud-tos/...`，放入附件块 `image.uri`）与 `main_url`（放入 `image_ori.url`）。
+
+实测：用账号「用户0612610995」上传一张 640×360 的测试图（蓝底白字 `RHINO-7391`），在 `agent_mode=1` 工作模式下以 `person-kimi-k3-1-pro-261111` 发送，模型正确读出 `RHINO-7391`。
 
 说明：
 - `image_ori.width/height` 取 `sharp` 读取原始尺寸、执行缩放/重编码后的最终宽高（含 EXIF 方向纠正后的宽高），避免上游拿到 0×0。
@@ -87,8 +105,7 @@
   - `contentToText` 保持现有输出（继续产出 `[图片]` 占位文本），不改变 prompt 文本哈希以外的现有行为。
 - `parseDataUrl(url)`：解析 `data:image/png;base64,...`，校验 MIME 白名单与 base64 合法性。
 - `sniffImage(bytes, mediaType)`：通过 magic number 判定 PNG/JPEG/WebP/GIF，校验与声明的 MIME 一致；拒绝 SVG（不作为位图上传）。
-- `readImageMeta(bytes)`：用 `sharp(bytes).metadata()` 读取宽高、格式、是否带 alpha、EXIF 方向；失败按 `IMAGE_INVALID_DATA` 拒绝。
-- `normalizeImage(bytes, { maxEdge, targetBytes })`：用 `sharp` 做归一化，见 4.2。
+- `readImageMeta(bytes)` / `normalizeImage(bytes, { maxEdge, targetBytes })`：实现中放在 `src/upstream/image.js`，用 `sharp` 做归一化，见 4.2。
 - `imageDigest(bytes)`：sha256 十六进制；**基于归一化后的输出字节**，用于缓存键与会话计划哈希。
 - `describeImagesForPlan(images)`：返回用于 `buildPromptPlan` 哈希的稳定字符串（例如 `img:<digest>:<count>`），避免「纯文本相同、图片不同」的请求被误判为可复用前缀。
 
@@ -104,7 +121,7 @@
   - 输出体积超过 `targetBytes`（默认 1258291 字节 ≈ 1.2MB）时：先降 JPEG quality（85→75→65→55），仍超出则按 0.85 比例继续缩小最长边重试，最多 4 轮；仍超限则报 `IMAGE_TOO_LARGE`（相对于缩放目标，原始输入超限则是 `IMAGE_TOO_LARGE` 的另一分支，见 4.6）；
   - 返回 `{ buffer, width, height, format, resized }`，`image_ori` 使用输出后的宽高与格式，上传与缓存均使用输出字节。
 - `uploadImage(buffer, { account, filename, mediaType, width, height, format, signal })`：
-  - 调用上游图片上传接口（**路径、参数、请求头、返回字段待 Phase 0 抓包确认**）；
+  - 调用已实测确认的上传接口（见第 3 节两步流程），失败按 `IMAGE_UPLOAD_FAILED` / 上游风险/频控错误分类；
   - 统一走 `src/upstream/client.js` 的账号 Cookie、UA、错误分类，错误映射沿用 `classifyUpstreamError`（`710022004` 风控 / `710022002` 频控 / 登录失效）；
   - 返回 `{ uri, width, height, format }`。
 - 缓存：模块内 LRU，键为 `sha256(归一化输出字节)`（若 URI 被证实与账号绑定，则键为 `account.id + digest`），容量默认 32、TTL 取 `config.sessionTtlMs`（默认 30 分钟）。
@@ -161,13 +178,13 @@
 
 | 阶段 | 内容 | 验证 | 是否可独立 revert |
 |---|---|---|---|
-| P0 实测探针（不改代码，脚本留 `.workbuddy/tmp/`） | 用当前账号抓取/验证：① 图片上传接口路径、参数、Cookie 与返回中的 URI 字段；② `10052` 附件块在 `agent_mode=1` 下被模型识别的效果；③ 普通对话模式（`agent_mode=2`）是否同样识别；④ URI 是否跨账号可用、有效期；⑤ 上传是否触发风控或计入额度 | 1 张已知内容图片（含文字），询问图中文字，模型正确读出；全程单账号、请求间隔 ≥5s；失败立即停 | 无需 revert |
-| P1 协议层抽取与校验、缩放 | 新增 `media.js`、`upload.js` 的 `normalizeImage`、配置项、三协议抽取；`package.json` 增加 `sharp` 依赖，`Dockerfile` 补 `npm install --omit=dev`；只生成内部 `images` 与缩放后字节，**不调用上传、不改变上游请求体** | 单测：URL/data URL 解析、magic number、数量/大小上限、缩放/转码/目标体积、SSRF 拒绝、开关关闭时输出与原行为一致；全量 `node --test` 通过 | 单个 PR revert 即可 |
-| P2 上传与消息拼装 | 新增 `upload.js` 上传/缓存/并发复用/错误分类（按 P0 确认的接口实现）；`buildCompletionBody` / `streamCompletion` 接入 `attachments`；`run()` 在选号后准备附件 | 单测 mock 上传：`10052` 块结构、缓存命中、并发去重、失败不切号/切号语义、trace 字段；全量测试通过 | 可 revert，配置默认关 |
-| P3 端到端与实测 | 三协议各跑一次真实图片请求（OpenAI Chat / Anthropic / Responses），记录延迟与 token 影响；补齐 README 配置说明 | 真实响应正确描述图片；关闭开关回归纯文本；与无图片请求对比 | 可 revert |
-| P4 可选增强 | 远程 URL 预上传端点 `POST /v1/uploads`；历史图片重传策略；PDF 附件；可配置输出格式 | 视需求 | — |
+| P0 实测探针 | 已确认：① 上传走 `/samantha/pages/upload_image` + `/alice/message/get_file_url` 两步；② `10052` 附件块在 `agent_mode=1` + Kimi K3.1 Pro 下模型正确读出 `RHINO-7391`；③ 普通对话模式未测（当前配置为 `false`）；④ 跨账号 URI 未测（缓存按账号隔离）；⑤ 实测 4 次请求账号状态正常（`status=ok`、无冷却） | ✅ 已完成（2026-12-23） | 无需 revert |
+| P1 协议层抽取与校验、缩放 | 新增 `media.js`、`image.js`（sharp 归一化）、配置项、三协议抽取；`package.json` 增加 `sharp ^0.35.6`，`Dockerfile` 换 `node:22-bookworm-slim` + `npm ci --omit=dev` | ✅ 已完成（与 P2 合并为 PR #2） | revert 单个 PR |
+| P2 上传与消息拼装 | 新增 `upload.js` 上传/缓存/并发复用/错误分类；`buildCompletionBody` / `streamCompletion` 接入 `attachments`；`run()` 在选号后准备附件 | ✅ 已完成（PR #2） | 可 revert，配置默认关 |
+| P3 端到端与实测 | 三协议非流式 + OpenAI Chat 流式实测通过（详见第 6 节）；README 已补配置说明，本地 `data/config.json` 已设 `imageInput=true` 并重启网关 | ✅ 已完成（2026-12-23） | 可 revert |
+| P4 可选增强 | 远程 URL 预上传端点 `POST /v1/uploads`；历史图片重传策略；PDF 附件；可配置输出格式 | 待定 | — |
 
-依赖关系：P0 结论决定 P2 的上传实现细节；P1/P2 可分别提交、分别评审；P4 不阻塞上线。
+依赖关系：P1/P2 实际合并为一个功能 PR（#2）；P4 不阻塞上线。
 
 ## 6. 测试计划
 
@@ -179,24 +196,26 @@
 4. `core.js`：`buildPromptPlan` 在文本相同、图片 digest 不同时哈希不同；图片相同时哈希一致；`run()` 在候选账号 1 上传失败（风控）时切到账号 2 重新上传，在 `IMAGE_TOO_LARGE` 时不切号直接报错。
 5. 协议层：三套协议解析点均能拿到图片；`DOB_IMAGE_INPUT=false` 时三套协议请求体与现在一致（回归测试）。
 
-实测（P0 / P3）：
+实测（2026-12-23，账号「用户0612610995」，模型 `person-kimi-k3-1-pro-261111`，工作模式）：
 
-- 1 张 100KB 内 PNG，图片内已知文字「蓝色河马 42」；请求间隔 ≥5s；分别测 `agent_mode=1`（当前默认）与普通对话模式；
-- 通过后测 2 张图、1 张 4MB 图、1 张原始超限图、1 张 3000×2000 大图（确认缩放与耗时）、1 个远程 URL 图、1 个 data URL 图；
-- 观察：上传接口耗时、整体延迟增量、上游报错码、账号状态（`status`/`cooldownUntil`/`lastError`）、trace 的 `images` 字段。
+- 测试图：640×360 PNG，蓝底白字 `RHINO-7391`（脚本生成，1.7KB）。
+- 三协议各 1 张 data URL / base64 图片：OpenAI Chat 7.6s、Anthropic 7.4s、Responses 4.9s，全部返回 `RHINO-7391`；OpenAI Chat 流式 6 chunks 输出 `RHINO-7391`。
+- 错误路径：SVG data URL → `IMAGE_UNSUPPORTED_FORMAT`(415)；9 张图片 → `IMAGE_LIMIT_EXCEEDED`(400)；`file://` → `IMAGE_FETCH_FAILED`(400)。
+- 单测：新增 `test/image-input.test.js` 13 个用例；全量 `node --test` **169/169 通过**。
+- 尚未真实上游实测：多图同请求、原始超限（>20MB）、远程 URL 拉取、普通对话模式、跨账号 URI；这些由单测/mock 覆盖，待后续低频验证。
 
 ## 7. 风险与未决问题
 
 | 风险 / 未决点 | 说明 | 缓解 |
 |---|---|---|
-| 上传接口未确认 | 同类项目的上传接口来自抓包，可能随版本变化，是否需要额外签名/参数未知 | P0 先探针，失败则本方案停在 P1 协议层，不硬编码假接口 |
+| ~~上传接口未确认~~ | 已实测确认：`/samantha/pages/upload_image`（multipart）+ `/alice/message/get_file_url` 两步，使用网页端 `buildQuery` + 账号 Cookie + CSRF 头 | ✅ 已解决（2026-12-23），实现见 `src/upstream/upload.js` |
 | 普通对话模式不识别图片 | `thirdPartyNormalChat` 当前为 `false`，但若之后切 `true`，`10052` 是否仍生效未知 | P0 两条路由都实测；不生效时仅在工作模式允许图片，或在普通对话模式下回退 `[图片]` 并 trace 标记 |
 | URI 与账号绑定 / 过期 | 跨账号 failover 时账号 1 上传的 URI 在账号 2 请求里可能失效 | 默认按账号缓存；P0 验证跨账号；未验证前 failover 时按新账号重新上传（缓存 miss） |
 | 触发风控 / 占额度 | 上传是额外上游请求，可能计入频控或积分 | 图片上限 8 张、缓存、请求限速沿用 `paceRequest`；实测低频并记录 |
 | SSRF 与数据外泄 | 客户端可传任意 URL，网关代拉取 | 仅 http/https、拒绝内网与回环、限制大小/超时；远程 URL 失败不重试到其他账号 |
 | 历史图片丢失 | 新建会话时历史图片只有 `[图片]` 占位 | 依赖 `sessionReuse` 保留历史；trace 记录 `historySkipped`；后续 P4 评估重传 |
 | 消息体积与延迟 | 多张图上传增加请求前耗时 | 并行上传（限制并发 2~3）、缓存、缩放目标 1568px/1.2MB；在 P3 记录延迟增量 |
-| 新增 `sharp` 依赖 | 首次引入原生依赖；`sharp` 依赖 libvips 预编译包（Windows/macOS/Linux glibc 有现成包，Alpine musl 需对应可选包），`Dockerfile` 目前没有 `npm install` 步骤 | P1 加依赖时同步改 `Dockerfile`（`RUN npm install --omit=dev`，Alpine 验证 `sharp` 加载）；若 Alpine 安装失败则改用 `jimp`（纯 JS，慢但零原生依赖）或 `Dockerfile` 换 `node:22-bookworm-slim`；缩放失败时可按配置跳过缩放直接传原图 |
+| ~~新增 `sharp` 依赖~~ | 已采用 `sharp ^0.35.6`（Windows 安装与缩放实测通过）；`Dockerfile` 换为 `node:22-bookworm-slim` 并 `npm ci --omit=dev`；未实际构建镜像（Docker daemon 未运行） | ✅ 已决策；镜像构建待 CI/本机 Docker 验证 |
 | 协议差异 | Anthropic 用 `source.base64`，OpenAI 用 `image_url`，Responses 用 `input_image` | 统一由 `media.js` 抽取为内部 `{kind, url|data}`，协议层只做格式适配 |
 
 ## 8. 验收标准
@@ -210,6 +229,7 @@
   - 无图片请求的 body 与改动前一致（快照对比）。
 - README 补充配置项与限制说明；P0 实测结论写入 `docs/` 或 PR 描述。
 
-## 9. 对本 PR 的说明
+## 9. 实施状态
 
-本 PR 仅新增 `docs/image-input-design.md`，不修改任何源码、配置或测试；后续每个阶段单独开 PR，按 P1 → P2 → P3 顺序推进，P4 视实际需求再定。
+- 本设计稿更新了 2026-12-23 的 P0/P3 实测结论；实现见功能 PR #2（`feat/image-input`：`src/translate/media.js`、`src/upstream/image.js`、`src/upstream/upload.js` 及三协议/配置/README/Dockerfile 改动，15 个文件）。
+- 最终选型：**`sharp` + 网页端两步上传 + `10052` 附件块前置**；舍弃 `jimp`、Alpine 基础镜像、界面「零依赖/不缩放」方案、桌面客户端 CDP `UploaderService` 路线。P4（`/v1/uploads` 端点、PDF、历史图片重传）仍待定。
