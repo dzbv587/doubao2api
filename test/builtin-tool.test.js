@@ -16,6 +16,7 @@ const { consumeSSEEvents, extractBuiltinToolBlock } = await import("../src/upstr
 const {
   buildToolsSystemPrompt,
   buildBuiltinToolCorrectionPrompt,
+  buildToolCallExample,
   builtinToolBlockedMessage,
 } = await import("../src/translate/tools.js");
 const { handleChatCompletions } = await import("../src/protocols/openai-chat.js");
@@ -157,7 +158,6 @@ test("提示词：工具协议明确禁止豆包内置工具与沙盒路径", ()
   assert.equal(corr.includes("{...}"), false, "不应出现会被模型照抄的省略号占位模板");
   assert.match(builtinToolBlockedMessage({ kind: "link", toolName: "demo" }), /BUILTIN|中止/);
 
-  const { buildToolCallExample } = await import("../src/translate/tools.js");
   const example = buildToolCallExample([
     { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } },
   ]);
