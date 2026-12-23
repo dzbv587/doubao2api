@@ -165,7 +165,7 @@ export async function handleChatCompletions(
           let ended = false;
           let attemptReason = null;
           const toolParser = toolsEnabled
-            ? createToolStreamParser({ allowedNames: norm.allowedToolNames, idPrefix: "call" })
+            ? createToolStreamParser({ allowedNames: norm.allowedToolNames, idPrefix: "call", toolSchemas: norm.toolSchemas })
             : null;
 
           const processParsed = function* (items) {
@@ -181,7 +181,7 @@ export async function handleChatCompletions(
               } else if (item.type === "malformed_tool_call") {
                 if (nudgeEnabled && !nudgeUsed) {
                   retryRequested = true;
-                  retryReason = `malformed_tool_call:${item.reason || "invalid_json"}`;
+                  retryReason = `malformed_tool_call:${item.reason || "invalid_json"}${item.detail ? `|${item.detail}` : ""}`;
                   return;
                 }
                 // 无重试机会时降级：把原标签作为正文回退，避免吞字
@@ -403,7 +403,7 @@ export async function handleChatCompletions(
 
     let malformed = [];
     if (toolsEnabled) {
-      const parsed = parseToolCallsFromText(rawContent, { allowedNames: norm.allowedToolNames, idPrefix: "call" });
+      const parsed = parseToolCallsFromText(rawContent, { allowedNames: norm.allowedToolNames, idPrefix: "call", toolSchemas: norm.toolSchemas });
       content = parsed.text;
       toolCalls = parsed.toolCalls;
       malformed = parsed.malformedToolCalls || [];
@@ -435,11 +435,12 @@ export async function handleChatCompletions(
 
     if (nudgeEnabled && !nudgeUsed && malformed.length > 0) {
       nudgeUsed = true;
-      const reason = `malformed_tool_call:${malformed[0].reason || "invalid_json"}`;
+      const reason = `malformed_tool_call:${malformed[0].reason || "invalid_json"}${malformed[0].detail ? `|${malformed[0].detail}` : ""}`;
       traceUpdate({ toolNudgeRetry: true, toolNudgeReason: reason });
       log.warn(`工具调用兜底重试：tool_call 参数非法（${reason}），按格式纠错提示重试一次`);
       retryPrompt = buildToolCallCorrectionPrompt(norm.prompt, {
         reason: malformed[0].reason || "invalid_json",
+        detail: malformed[0].detail || "",
         allowedNames: norm.allowedToolNames,
             example: norm.toolCallExample,
       });

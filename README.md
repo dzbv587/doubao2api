@@ -216,6 +216,7 @@ curl http://127.0.0.1:8787/v1/responses \
 | `DOB_FIRST_TOKEN_TIMEOUT_MS` | `120000` | 等待上游首个有效输出的超时时间（`0` 关闭） |
 | `DOB_STALL_TIMEOUT_MS` | `60000` | 已有输出后中途停滞的超时时间（`0` 关闭） |
 | `DOB_TOOL_NUDGE_RETRY` | `true` | 工具调用兜底重试一次：模型首段正文声称工具接口异常/格式错误时抑制并按纠偏提示重试；`<tool_call>` 标签内 JSON 非法时按格式纠错提示重试，仍失败才回退正文；工具模式下检测到豆包内置工具块（`file_operation_block` / `generic_tool_block` / `gui_tool_block` / `file_block` / `link_block`）立即中止并按禁用内置工具提示重试一次，重试后仍调用则快速失败（`BUILTIN_TOOL_BLOCKED`） |
+| `DOB_TOOL_PROMPT_BUDGET_CHARS` | `50000` | 工具定义提示词字符预算：超出后按 full → compact（压缩嵌套描述/去噪声字段）→ minimal（仅参数名+类型+必填）→ namesOnly（仅工具名）降级，始终保留全部工具名；`0` 不限制。参数会按声明的 JSON Schema 做 required/type 轻量校验（无歧义的类型转换自动修正），同一轮回复内重复调用按 name+规范化参数去重 |
 | `DOB_THIRD_PARTY_NORMAL_CHAT` | `true` | 第三方 `person-*` 模型默认走普通对话模式，避开豆包工作自带插件/工具提示干扰本地工具调用；设 `0` 回退工作模式 |
 | `DOB_TRACE_SIZE` | `50` | 内存中保留的最近请求轨迹条数（仅摘要与哈希，默认不含正文与凭据；`0` 关闭） |
 | `DOB_TRACE_PAYLOAD` | `false` | 可选脱敏抓包预览：在轨迹里保留截断+脱敏后的发送/全量 prompt 预览，供管理台「请求轨迹」详情查看 |

@@ -179,7 +179,7 @@ export async function handleResponses(
         }
 
         // 工具模式：动态输出 message 与 function_call output_item
-        let toolParser = createToolStreamParser({ allowedNames: norm.allowedToolNames, idPrefix: "call" });
+        let toolParser = createToolStreamParser({ allowedNames: norm.allowedToolNames, idPrefix: "call", toolSchemas: norm.toolSchemas });
         const outputItems = [];
         let rawText = "";
         let openMsgIndex = -1;
@@ -226,7 +226,7 @@ export async function handleResponses(
             if (item.type === "malformed_tool_call") {
               if (nudgeEnabled && !nudgeUsed) {
                 retryRequested = true;
-                retryReason = `malformed_tool_call:${item.reason || "invalid_json"}`;
+                retryReason = `malformed_tool_call:${item.reason || "invalid_json"}${item.detail ? `|${item.detail}` : ""}`;
                 return;
               }
               // 无重试机会时降级为正文
@@ -311,7 +311,7 @@ export async function handleResponses(
               allowSessionReuse: false,
             });
             retryPrompt = null;
-            toolParser = createToolStreamParser({ allowedNames: norm.allowedToolNames, idPrefix: "call" });
+            toolParser = createToolStreamParser({ allowedNames: norm.allowedToolNames, idPrefix: "call", toolSchemas: norm.toolSchemas });
           }
           for await (const ev of attemptEvents) {
             if (ev.conversationId && !resolvedCid) resolvedCid = String(ev.conversationId);
@@ -445,16 +445,17 @@ export async function handleResponses(
       return { error: errResp(message, { status: 502, code: "builtin_tool_blocked" }) };
     }
     parsedResult = norm.toolsEnabled
-      ? parseToolCallsFromText(rawContent, { allowedNames: norm.allowedToolNames, idPrefix: "call" })
+      ? parseToolCallsFromText(rawContent, { allowedNames: norm.allowedToolNames, idPrefix: "call", toolSchemas: norm.toolSchemas })
       : null;
     const malformed = parsedResult?.malformedToolCalls || [];
     if (nudgeEnabled && !nudgeUsed && malformed.length > 0) {
       nudgeUsed = true;
-      const reason = `malformed_tool_call:${malformed[0].reason || "invalid_json"}`;
+      const reason = `malformed_tool_call:${malformed[0].reason || "invalid_json"}${malformed[0].detail ? `|${malformed[0].detail}` : ""}`;
       traceUpdate({ toolNudgeRetry: true, toolNudgeReason: reason });
       log.warn(`工具调用兜底重试：tool_call 参数非法（${reason}），按格式纠错提示重试一次`);
       retryPrompt = buildToolCallCorrectionPrompt(norm.prompt, {
         reason: malformed[0].reason || "invalid_json",
+        detail: malformed[0].detail || "",
         allowedNames: norm.allowedToolNames,
             example: norm.toolCallExample,
       });

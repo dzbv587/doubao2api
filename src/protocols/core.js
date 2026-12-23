@@ -68,7 +68,10 @@ export async function normalize({
 }) {
   const normalizedTools = normalizeTools(tools, functions);
   const normalizedChoice = normalizeToolChoice(toolChoice, functionCall);
-  const toolsPrompt = buildToolsSystemPrompt(normalizedTools, normalizedChoice);
+  const toolsPrompt = buildToolsSystemPrompt(normalizedTools, normalizedChoice, {
+    budgetChars: config.toolPromptBudgetChars,
+  });
+  const toolSchemas = Object.fromEntries(normalizedTools.map((t) => [t.name, t.parameters]));
   const prompt = messagesToPrompt(messages, { toolsPrompt });
   const promptPlan = buildPromptPlan(messages, { toolsPrompt });
   const { key: modelKey, model: info } = await resolveModel(model);
@@ -116,6 +119,7 @@ export async function normalize({
     memoryProfileKey: resolvedProfile,
     toolsEnabled: normalizedTools.length > 0 && normalizedChoice.mode !== "none",
     allowedToolNames: normalizedTools.map((t) => t.name),
+    toolSchemas,
     toolCallExample: buildToolCallExample(normalizedTools),
   };
 }

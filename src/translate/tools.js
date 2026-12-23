@@ -104,8 +104,90 @@ export function buildToolCallExample(tools) {
   return `<tool_call>${JSON.stringify({ name: t.name, arguments: args })}</tool_call>`;
 }
 
+export const DEFAULT_TOOL_PROMPT_BUDGET_CHARS = 50000;
+
+function truncateText(s, max) {
+  const str = String(s || "");
+  if (str.length <= max) return str;
+  return `${str.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+}
+
+const SCHEMA_NOISE_KEYS = new Set(["$schema", "$id", "$comment", "title", "default", "examples"]);
+
+/** 压缩工具 JSON Schema：去掉噪声字段、截断嵌套 description，保留类型/必填/枚举等关键信息 */
+function shrinkSchemaForPrompt(value, { depth = 0, descLimit = 60 } = {}) {
+  if (Array.isArray(value)) return value.map((v) => shrinkSchemaForPrompt(v, { depth: depth + 1, descLimit }));
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (SCHEMA_NOISE_KEYS.has(k)) continue;
+      if (k === "description" && typeof v === "string") out[k] = truncateText(v, descLimit);
+      else if (v && typeof v === "object" && depth >= 6) continue;
+      else out[k] = shrinkSchemaForPrompt(v, { depth: depth + 1, descLimit });
+    }
+    return out;
+  }
+  return value;
+}
+
+function schemaTypeName(t) {
+  return Array.isArray(t) ? t.join("|") : t || "any";
+}
+
+/** 极简参数摘要：参数名(类型,必填) */
+function summarizeToolParams(schema) {
+  if (!schema || typeof schema !== "object") return "无参数";
+  const props = schema.properties && typeof schema.properties === "object" ? schema.properties : null;
+  if (!props) return "无参数";
+  const required = new Set(Array.isArray(schema.required) ? schema.required : []);
+  const keys = Object.keys(props);
+  if (!keys.length) return "无参数";
+  const parts = keys.map((k) => {
+    const p = props[k] && typeof props[k] === "object" ? props[k] : {};
+    return `${k}(${schemaTypeName(p.type)}${required.has(k) ? ",必填" : ""})`;
+  });
+  return truncateText(parts.join("、"), 400);
+}
+
+function buildToolListEntries(tools, tier) {
+  return tools.map((t) => {
+    const schema = t.parameters && typeof t.parameters === "object" ? t.parameters : { type: "object", properties: {} };
+    const desc = String(t.description || "").trim();
+    if (tier === "namesOnly") return `- ${t.name}`;
+    if (tier === "minimal") {
+      const d = desc ? ` - ${truncateText(desc, 120)}` : "";
+      return `- ${t.name}${d}\n  参数：${summarizeToolParams(schema)}`;
+    }
+    if (tier === "compact") {
+      const d = desc ? ` - ${truncateText(desc, 200)}` : "";
+      const shrunk = shrinkSchemaForPrompt(schema, { descLimit: 60 });
+      return `- ${t.name}${d}\n  参数 JSON Schema: ${JSON.stringify(shrunk)}`;
+    }
+    const d = desc ? ` - ${truncateText(desc, 1000)}` : "";
+    return `- ${t.name}${d}\n  参数 JSON Schema: ${JSON.stringify(schema)}`;
+  });
+}
+
+/**
+ * 按总字符预算选择工具列表的详细程度：full → compact → minimal → namesOnly。
+ * 无论预算多紧都保留全部工具名，绝不静默丢工具。
+ */
+export function buildToolListWithBudget(tools, budgetChars = DEFAULT_TOOL_PROMPT_BUDGET_CHARS) {
+  const budget = Number.isFinite(Number(budgetChars)) ? Number(budgetChars) : DEFAULT_TOOL_PROMPT_BUDGET_CHARS;
+  const full = buildToolListEntries(tools, "full");
+  if (budget <= 0) return { tier: "full", entries: full };
+  const total = (list) => list.reduce((n, e) => n + e.length + 1, 0);
+  if (total(full) <= budget) return { tier: "full", entries: full };
+  const compact = buildToolListEntries(tools, "compact");
+  if (total(compact) <= budget) return { tier: "compact", entries: compact };
+  const minimal = buildToolListEntries(tools, "minimal");
+  if (total(minimal) <= budget) return { tier: "minimal", entries: minimal };
+  // 极小预算下退化为仅工具名（附加每个名字的极短首句），确保模型仍知道有哪些工具可用
+  return { tier: "namesOnly", entries: buildToolListEntries(tools, "namesOnly") };
+}
+
 /** 构造注入系统指令的工具调用协议说明 */
-export function buildToolsSystemPrompt(tools, toolChoice) {
+export function buildToolsSystemPrompt(tools, toolChoice, options = {}) {
   if (!Array.isArray(tools) || !tools.length) return "";
   const choice = toolChoice?.mode ? toolChoice : normalizeToolChoice(toolChoice);
   if (choice.mode === "none") {
@@ -121,11 +203,12 @@ export function buildToolsSystemPrompt(tools, toolChoice) {
 
   const lines = [
     "[外部工具调用协议]",
-    "客户端为你提供以下外部函数。若需要调用工具，必须严格使用如下格式输出调用请求（支持连续输出多个标签）：",
+    "客户端为你提供以下外部函数。若需要调用工具，必须严格使用如下格式输出调用请求：",
     '<tool_call>{"name":"函数名","arguments":{"参数名":"参数值"}}</tool_call>',
     "格式要求（必须全部满足）：",
     "1. 标签内必须是严格合法的 JSON，包含 name（字符串）和 arguments（JSON 对象）两个字段；name 必须与下方可用工具列表中的函数名完全一致（区分大小写）；",
     "2. 调用工具时直接输出 <tool_call>...</tool_call>，不要用 Markdown 代码块包裹，不要伪造工具执行结果；",
+    "2.1 一次需要调用多个相互独立的工具时，连续输出多个 <tool_call> 标签，每个标签内只放一个调用（不要把多个调用包进 JSON 数组，也不要把一个调用拆到多个标签）；",
     "3. 严格 JSON 转义：JSON 字符串里的反斜杠必须双写，例如 shell 的 \\; 要写成 \\\\;，正则 \\d 要写成 \\\\d；双引号必须写成 \\\"；",
     "4. 花括号必须严格配对，arguments 对象结束后只保留一个 } 闭合外层对象，禁止多写或漏写括号；字符串内不得出现裸换行；",
     "5. 收到 [工具返回 ...] 后，再结合返回内容回答用户或继续调用其他工具。",
@@ -155,11 +238,8 @@ export function buildToolsSystemPrompt(tools, toolChoice) {
     "可用工具列表：",
   );
 
-  for (const t of tools) {
-    const desc = t.description ? ` - ${t.description}` : "";
-    const schema = JSON.stringify(t.parameters || { type: "object", properties: {} });
-    lines.push(`- ${t.name}${desc}\n  参数 JSON Schema: ${schema}`);
-  }
+  const { entries } = buildToolListWithBudget(tools, options?.budgetChars);
+  lines.push(...entries);
 
   lines.push(
     "",
@@ -444,8 +524,118 @@ function repairJsonStringEscapes(s) {
   return out;
 }
 
-/** 尝试解析 <tool_call>...</tool_call> 内部的 JSON，返回 { ok, call } 或 { ok:false, reason } */
-function parseToolCallBody(raw, allowedNames, idPrefix) {
+const JSON_TYPES = new Set(["string", "number", "integer", "boolean", "array", "object", "null"]);
+
+function jsonValueType(value) {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  if (typeof value === "number" && Number.isInteger(value)) return "integer";
+  return typeof value;
+}
+
+function typeMatches(value, type) {
+  switch (type) {
+    case "null":
+      return value === null;
+    case "array":
+      return Array.isArray(value);
+    case "object":
+      return value !== null && typeof value === "object" && !Array.isArray(value);
+    case "integer":
+      return typeof value === "number" && Number.isInteger(value);
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    case "string":
+      return typeof value === "string";
+    case "boolean":
+      return typeof value === "boolean";
+    default:
+      return true;
+  }
+}
+
+/** 仅做无歧义的宽松转换：数字字符串→数字、true/false 字符串→布尔、JSON 字符串→数组/对象 */
+function coerceToType(value, types) {
+  if (typeof value !== "string") return null;
+  const s = value.trim();
+  if ((types.includes("number") || types.includes("integer")) && /^-?(?:\d+\.?\d*|\.\d+)$/.test(s)) {
+    const n = Number(s);
+    if (Number.isFinite(n) && types.some((t) => typeMatches(n, t))) return n;
+  }
+  if (types.includes("boolean") && (s === "true" || s === "false")) return s === "true";
+  if ((types.includes("array") && s.startsWith("[")) || (types.includes("object") && s.startsWith("{"))) {
+    try {
+      const parsed = JSON.parse(s);
+      if (types.some((t) => typeMatches(parsed, t))) return parsed;
+    } catch {}
+  }
+  return null;
+}
+
+/**
+ * 轻量参数校验：只检查声明了 properties 且显式写了 type 的字段。
+ * - 缺少 required 字段、显式类型不匹配（且无法无歧义转换）→ 拒绝并给出原因
+ * - 未声明 type / anyOf / oneOf 等复杂 schema、未声明的额外字段 → 放行，避免误伤
+ * @returns {{ ok: true, arguments: object } | { ok: false, detail: string }}
+ */
+export function validateToolArguments(args, schema) {
+  if (!schema || typeof schema !== "object") return { ok: true, arguments: args };
+  const props =
+    schema.properties && typeof schema.properties === "object" && !Array.isArray(schema.properties)
+      ? schema.properties
+      : null;
+  if (!props) return { ok: true, arguments: args };
+
+  const out = { ...args };
+  const missing = [];
+  for (const key of Array.isArray(schema.required) ? schema.required : []) {
+    if (!Object.prototype.hasOwnProperty.call(out, key) || out[key] === undefined) missing.push(key);
+  }
+  if (missing.length) return { ok: false, detail: `缺少必填参数：${missing.join("、")}` };
+
+  for (const [key, spec] of Object.entries(props)) {
+    if (!Object.prototype.hasOwnProperty.call(out, key) || out[key] === undefined) continue;
+    if (!spec || typeof spec !== "object") continue;
+    const rawTypes = Array.isArray(spec.type) ? spec.type : spec.type ? [spec.type] : [];
+    const types = rawTypes.filter((t) => JSON_TYPES.has(t));
+    if (!types.length) continue; // 未声明 type 或只写了 anyOf/oneOf 的字段不校验
+    const value = out[key];
+    if (types.some((t) => typeMatches(value, t))) continue;
+    const coerced = coerceToType(value, types);
+    if (coerced !== null && types.some((t) => typeMatches(coerced, t))) {
+      out[key] = coerced;
+      continue;
+    }
+    return { ok: false, detail: `参数 "${key}" 应为 ${types.join("|")}，实际为 ${jsonValueType(value)}` };
+  }
+  return { ok: true, arguments: out };
+}
+
+function lookupToolSchema(toolSchemas, name) {
+  if (!toolSchemas) return null;
+  if (typeof toolSchemas.get === "function") return toolSchemas.get(name) || null;
+  if (typeof toolSchemas === "object") {
+    return Object.prototype.hasOwnProperty.call(toolSchemas, name) ? toolSchemas[name] : null;
+  }
+  return null;
+}
+
+function canonicalizeForCompare(value) {
+  if (Array.isArray(value)) return value.map(canonicalizeForCompare);
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const k of Object.keys(value).sort()) out[k] = canonicalizeForCompare(value[k]);
+    return out;
+  }
+  return value;
+}
+
+function callSignature(name, args) {
+  return `${name}\u0000${JSON.stringify(canonicalizeForCompare(args))}`;
+}
+
+/** 尝试解析 <tool_call>...</tool_call> 内部的 JSON，返回 { ok, call } 或 { ok:false, reason, detail? } */
+function parseToolCallBody(raw, allowedNames, idPrefix, toolSchemas = null) {
   let s = String(raw || "").trim();
   if (!s) return { ok: false, reason: "empty" };
   // 容错：部分模型偶尔会套一层 ```json ... ```
@@ -486,6 +676,13 @@ function parseToolCallBody(raw, allowedNames, idPrefix) {
     args = {};
   }
 
+  const schema = lookupToolSchema(toolSchemas, resolvedName);
+  if (schema) {
+    const validated = validateToolArguments(args, schema);
+    if (!validated.ok) return { ok: false, reason: "invalid_arguments", detail: validated.detail };
+    args = validated.arguments;
+  }
+
   return {
     ok: true,
     call: {
@@ -502,21 +699,26 @@ const MALFORMED_REASON_TEXT = {
   invalid_json: "参数不是合法 JSON（常见原因：非法反斜杠转义、多写/漏写花括号、引号未转义）",
   missing_name: "缺少有效的 name 字段",
   unknown_tool: "name 不在声明的可用工具列表中",
+  invalid_arguments: "参数不符合工具声明的参数格式",
 };
 
 /** 构造“上一条 tool_call 非法”时的纠正重试提示词（追加在原始 prompt 末尾） */
 export function buildToolCallCorrectionPrompt(
   basePrompt,
-  { reason = "invalid_json", allowedNames = [], example = "" } = {},
+  { reason = "invalid_json", detail = "", allowedNames = [], example = "" } = {},
 ) {
-  const detail = MALFORMED_REASON_TEXT[reason] || MALFORMED_REASON_TEXT.invalid_json;
+  // reason 可能带 `基础原因|明细`（例如 invalid_arguments|缺少必填参数：city）
+  const [baseReason, inlineDetail] = String(reason || "invalid_json").split("|");
+  const reasonKey = MALFORMED_REASON_TEXT[baseReason] ? baseReason : "invalid_json";
+  const extraDetail = detail || inlineDetail || "";
+  const text = `${MALFORMED_REASON_TEXT[reasonKey]}${extraDetail ? `：${extraDetail}` : ""}`;
   const names = Array.isArray(allowedNames) && allowedNames.length ? `可用工具：${allowedNames.join("、")}。` : "";
   const sample = example
     ? `格式示例（必须换成真实工具名和完整参数，禁止照抄示例值或写省略号）：${example}`
     : `请使用上文声明的真实工具名与完整参数，直接输出 <tool_call>...</tool_call>，不要把参数写成省略号。`;
   return (
     `${basePrompt}\n\n[工具调用格式纠错]\n` +
-    `你上一条输出中的 <tool_call> 无法解析（${detail}）。${names}\n` +
+    `你上一条输出中的 <tool_call> 无法解析（${text}）。${names}\n` +
     `请重新输出格式完全正确的工具调用标签；` +
     `只输出需要调用工具时的标签（或正常回答正文），不要解释、不要用 Markdown 代码块包裹、不要复述上一条错误内容。\n` +
     `${sample}\n` +
@@ -584,13 +786,47 @@ function trailingPrefixLength(str, target) {
 
 /**
  * 创建流式工具调用解析器。
- * - feed(chunk): 返回数组，元素为 { type: "text", text } 或 { type: "tool_call", call }
+ * - feed(chunk): 返回数组，元素为 { type: "text", text } / { type: "tool_call", call }
+ *                / { type: "malformed_tool_call", raw, body, reason, detail? }
  * - flush():     流结束时冲刷残余缓冲，返回同格式数组
+ * - getStats():  返回 { deduped }（本次回复内被合并的重复调用数）
+ * 选项：
+ * - toolSchemas: { 工具名: parameters } 或 Map，用于轻量参数校验（缺省不校验）
+ * - dedupe:      同一轮回复内对 name+参数完全相同的重复调用只保留第一次（默认开启）
  */
-export function createToolStreamParser({ allowedNames = null, idPrefix = "call" } = {}) {
+export function createToolStreamParser({
+  allowedNames = null,
+  idPrefix = "call",
+  toolSchemas = null,
+  dedupe = true,
+} = {}) {
   const allowed = allowedNames ? new Set(allowedNames) : null;
   let state = "text"; // "text" | "in_tag"
   let buffer = "";
+  const seenCalls = new Set();
+  let dedupedCount = 0;
+
+  function pushParsed(events, parsed, raw, body) {
+    if (parsed.ok) {
+      const sig = callSignature(parsed.call.name, parsed.call.arguments);
+      if (dedupe && seenCalls.has(sig)) {
+        dedupedCount++;
+        return;
+      }
+      seenCalls.add(sig);
+      events.push({ type: "tool_call", call: parsed.call });
+      return;
+    }
+    // 非法/未声明/参数不合法的工具调用：发出 malformed 事件交由协议层决定纠正重试或回退正文
+    const ev = {
+      type: "malformed_tool_call",
+      raw,
+      body,
+      reason: parsed.reason || "invalid_json",
+    };
+    if (parsed.detail) ev.detail = parsed.detail;
+    events.push(ev);
+  }
 
   function drain(events) {
     while (buffer.length > 0) {
@@ -619,18 +855,12 @@ export function createToolStreamParser({ allowedNames = null, idPrefix = "call" 
       buffer = buffer.slice(endIdx + CLOSE_TAG.length);
       state = "text";
 
-      const parsed = parseToolCallBody(rawBody, allowed, idPrefix);
-      if (parsed.ok) {
-        events.push({ type: "tool_call", call: parsed.call });
-      } else {
-        // 非法或未声明的工具调用：发出 malformed 事件交由协议层决定纠正重试或回退正文
-        events.push({
-          type: "malformed_tool_call",
-          raw: `${OPEN_TAG}${rawBody}${CLOSE_TAG}`,
-          body: rawBody,
-          reason: parsed.reason || "invalid_json",
-        });
-      }
+      pushParsed(
+        events,
+        parseToolCallBody(rawBody, allowed, idPrefix, toolSchemas),
+        `${OPEN_TAG}${rawBody}${CLOSE_TAG}`,
+        rawBody,
+      );
     }
   }
 
@@ -647,16 +877,12 @@ export function createToolStreamParser({ allowedNames = null, idPrefix = "call" 
       if (!buffer) return events;
       if (state === "in_tag") {
         // 容错：若模型漏写闭合标签 </tool_call>，仍尝试解析
-        const parsed = parseToolCallBody(buffer, allowed, idPrefix);
-        if (parsed.ok) events.push({ type: "tool_call", call: parsed.call });
-        else {
-          events.push({
-            type: "malformed_tool_call",
-            raw: `${OPEN_TAG}${buffer}`,
-            body: buffer,
-            reason: parsed.reason || "invalid_json",
-          });
-        }
+        pushParsed(
+          events,
+          parseToolCallBody(buffer, allowed, idPrefix, toolSchemas),
+          `${OPEN_TAG}${buffer}`,
+          buffer,
+        );
       } else {
         events.push({ type: "text", text: buffer });
       }
@@ -664,12 +890,18 @@ export function createToolStreamParser({ allowedNames = null, idPrefix = "call" 
       state = "text";
       return events;
     },
+    getStats() {
+      return { deduped: dedupedCount };
+    },
   };
 }
 
 /** 一次性解析完整文本中的正文与工具调用 */
-export function parseToolCallsFromText(text, { allowedNames = null, idPrefix = "call" } = {}) {
-  const parser = createToolStreamParser({ allowedNames, idPrefix });
+export function parseToolCallsFromText(
+  text,
+  { allowedNames = null, idPrefix = "call", toolSchemas = null, dedupe = true } = {},
+) {
+  const parser = createToolStreamParser({ allowedNames, idPrefix, toolSchemas, dedupe });
   const events = [...parser.feed(String(text || "")), ...parser.flush()];
   let content = "";
   const toolCalls = [];
@@ -678,7 +910,9 @@ export function parseToolCallsFromText(text, { allowedNames = null, idPrefix = "
     if (ev.type === "text") content += ev.text;
     else if (ev.type === "tool_call") toolCalls.push(ev.call);
     else if (ev.type === "malformed_tool_call") {
-      malformedToolCalls.push({ raw: ev.raw, body: ev.body, reason: ev.reason });
+      const item = { raw: ev.raw, body: ev.body, reason: ev.reason };
+      if (ev.detail) item.detail = ev.detail;
+      malformedToolCalls.push(item);
       content += ev.raw || "";
     }
   }
@@ -686,5 +920,6 @@ export function parseToolCallsFromText(text, { allowedNames = null, idPrefix = "
     text: toolCalls.length ? content.trim() : content,
     toolCalls,
     malformedToolCalls,
+    dedupedToolCalls: parser.getStats().deduped,
   };
 }

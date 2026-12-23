@@ -103,6 +103,14 @@ const cfg = {
   // 工具调用兜底：模型首段正文声称工具不可用/格式错误时，抑制该段并按纠偏提示重试一次
   toolNudgeRetry: parseBool(process.env.DOB_TOOL_NUDGE_RETRY, fileCfg.toolNudgeRetry ?? true),
 
+  // 工具列表提示词字符预算：超出后按 compact → minimal → namesOnly 降级（0 = 不限制）
+  toolPromptBudgetChars: parseIntOpt(
+    process.env.DOB_TOOL_PROMPT_BUDGET_CHARS,
+    fileCfg.toolPromptBudgetChars,
+    50000,
+    { min: 0 },
+  ),
+
   // 第三方模型（person-*）默认走普通对话模式：避开豆包工作上游自带插件/工具体系对本地工具调用的干扰
   thirdPartyNormalChat: parseBool(process.env.DOB_THIRD_PARTY_NORMAL_CHAT, fileCfg.thirdPartyNormalChat ?? true),
 
