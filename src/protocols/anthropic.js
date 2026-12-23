@@ -264,6 +264,7 @@ export async function handleAnthropicMessages(
               retryPrompt = buildBuiltinToolCorrectionPrompt(norm.prompt, {
                 event: retryEvent,
                 allowedNames: norm.allowedToolNames,
+          example: norm.toolCallExample,
               });
             } else {
               const detail = retryReason.slice("malformed_tool_call:".length) || "invalid_json";
@@ -271,6 +272,7 @@ export async function handleAnthropicMessages(
               retryPrompt = buildToolCallCorrectionPrompt(norm.prompt, {
                 reason: detail,
                 allowedNames: norm.allowedToolNames,
+          example: norm.toolCallExample,
               });
             }
             continue;
@@ -337,6 +339,7 @@ export async function handleAnthropicMessages(
         retryPrompt = buildBuiltinToolCorrectionPrompt(norm.prompt, {
           event: builtin,
           allowedNames: norm.allowedToolNames,
+          example: norm.toolCallExample,
         });
         continue;
       }
@@ -357,6 +360,7 @@ export async function handleAnthropicMessages(
       retryPrompt = buildToolCallCorrectionPrompt(norm.prompt, {
         reason: malformed[0].reason || "invalid_json",
         allowedNames: norm.allowedToolNames,
+          example: norm.toolCallExample,
       });
       continue;
     }

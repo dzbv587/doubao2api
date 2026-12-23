@@ -76,6 +76,34 @@ export function normalizeToolChoice(toolChoice, functionCall) {
   return { mode: "auto" };
 }
 
+/** 根据工具 schema 生成一条具体的调用示例（供纠偏提示词使用，避免模型照抄 {...} 占位符） */
+export function buildToolCallExample(tools) {
+  if (!Array.isArray(tools) || !tools.length) return "";
+  const t = tools.find((x) => x && x.name);
+  if (!t) return "";
+  const schema = t.parameters && typeof t.parameters === "object" ? t.parameters : {};
+  const props = schema.properties && typeof schema.properties === "object" ? schema.properties : {};
+  const required = Array.isArray(schema.required) ? schema.required.filter((k) => props[k]) : [];
+  const keys = required.length ? required : Object.keys(props).slice(0, 3);
+  const sampleValue = (key, p) => {
+    const k = String(key).toLowerCase();
+    if (/^(command|cmd|script|shell)$/.test(k)) return "ls -la";
+    if (/(path|file|filename|dir)/.test(k)) return "notes.txt";
+    if (/(content|text|body|code)/.test(k)) return "hello";
+    if (/(url|link)/.test(k)) return "https://example.com";
+    if (/(timeout)/.test(k)) return 30;
+    const type = p?.type || "string";
+    if (type === "number" || type === "integer") return 1;
+    if (type === "boolean") return true;
+    if (type === "array") return [];
+    if (type === "object") return {};
+    return "sample";
+  };
+  const args = {};
+  for (const k of keys) args[k] = sampleValue(k, props[k]);
+  return `<tool_call>${JSON.stringify({ name: t.name, arguments: args })}</tool_call>`;
+}
+
 /** 构造注入系统指令的工具调用协议说明 */
 export function buildToolsSystemPrompt(tools, toolChoice) {
   if (!Array.isArray(tools) || !tools.length) return "";
@@ -466,15 +494,19 @@ const MALFORMED_REASON_TEXT = {
 /** 构造“上一条 tool_call 非法”时的纠正重试提示词（追加在原始 prompt 末尾） */
 export function buildToolCallCorrectionPrompt(
   basePrompt,
-  { reason = "invalid_json", allowedNames = [] } = {},
+  { reason = "invalid_json", allowedNames = [], example = "" } = {},
 ) {
   const detail = MALFORMED_REASON_TEXT[reason] || MALFORMED_REASON_TEXT.invalid_json;
   const names = Array.isArray(allowedNames) && allowedNames.length ? `可用工具：${allowedNames.join("、")}。` : "";
+  const sample = example
+    ? `格式示例（必须换成真实工具名和完整参数，禁止照抄示例值或写省略号）：${example}`
+    : `请使用上文声明的真实工具名与完整参数，直接输出 <tool_call>...</tool_call>，不要把参数写成省略号。`;
   return (
     `${basePrompt}\n\n[工具调用格式纠错]\n` +
     `你上一条输出中的 <tool_call> 无法解析（${detail}）。${names}\n` +
-    `请重新输出格式完全正确的 <tool_call>{"name":"工具名","arguments":{...}}</tool_call>；` +
+    `请重新输出格式完全正确的工具调用标签；` +
     `只输出需要调用工具时的标签（或正常回答正文），不要解释、不要用 Markdown 代码块包裹、不要复述上一条错误内容。\n` +
+    `${sample}\n` +
     `必须使用严格 JSON：字符串里的反斜杠双写（例如 shell 的 \\; 要写成 \\\\;），双引号写成 \\\"，` +
     `花括号严格配对且只保留必要的闭合括号，字符串内不要出现裸换行。`
   );
@@ -498,20 +530,23 @@ export function describeBuiltinTool(ev = {}) {
 }
 
 /** 构造“模型调用了豆包内置工具”时的纠偏重试提示词（追加在原始 prompt 末尾） */
-export function buildBuiltinToolCorrectionPrompt(basePrompt, { event = {}, allowedNames = [] } = {}) {
+export function buildBuiltinToolCorrectionPrompt(basePrompt, { event = {}, allowedNames = [], example = "" } = {}) {
   const label = describeBuiltinTool(event);
   const names =
     Array.isArray(allowedNames) && allowedNames.length
       ? `可用外部函数只有：${allowedNames.join("、")}。`
       : "";
+  const sample = example
+    ? `格式示例（必须换成真实工具名和完整参数，禁止照抄示例值或写省略号）：${example}`
+    : `请使用上文声明的真实外部函数名与完整参数，直接输出 <tool_call>...</tool_call>，不要把参数写成省略号。`;
   return (
     `${basePrompt}\n\n[内置工具拦截纠偏]\n` +
     `你上一条回复调用了豆包内置工具（${label}）。它只能在豆包沙盒里执行，客户端看不到也无法控制，本轮已被网关中止。\n` +
     `严禁再使用任何豆包内置工具、沙盒、技能或发布能力；只能使用上面声明的外部函数。${names}\n` +
-    `请重新完成用户请求：需要读写文件、执行命令或查看本机状态时，只能以纯文本输出 ` +
-    `<tool_call>{"name":"工具名","arguments":{...}}</tool_call> 调用外部函数；` +
+    `请重新完成用户请求：需要读写文件、执行命令或查看本机状态时，只能以纯文本输出工具调用标签来调用外部函数；` +
     `严禁使用原生 function calling / tool_calls 直接调用任何函数（上游会把它当成豆包内置工具在沙盒执行）；` +
-    `如果外部函数中没有对应能力，直接用文本说明缺少什么工具，不要假装已经创建文件或发布了应用。`
+    `如果外部函数中没有对应能力，直接用文本说明缺少什么工具，不要假装已经创建文件或发布了应用。\n` +
+    `${sample}`
   );
 }
 

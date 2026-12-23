@@ -148,11 +148,20 @@ test("提示词：工具协议明确禁止豆包内置工具与沙盒路径", ()
   const corr = buildBuiltinToolCorrectionPrompt(prompt, {
     event: { kind: "file_operation", toolName: "shell", detail: "pwd" },
     allowedNames: ["bash"],
+    example: '<tool_call>{"name":"bash","arguments":{"command":"ls -la"}}</tool_call>',
   });
   assert.match(corr, /\[内置工具拦截纠偏\]/);
   assert.match(corr, /文件\/Shell 操作「shell」/);
   assert.match(corr, /可用外部函数只有：bash/);
+  assert.match(corr, /"command":"ls -la"/);
+  assert.equal(corr.includes("{...}"), false, "不应出现会被模型照抄的省略号占位模板");
   assert.match(builtinToolBlockedMessage({ kind: "link", toolName: "demo" }), /BUILTIN|中止/);
+
+  const { buildToolCallExample } = await import("../src/translate/tools.js");
+  const example = buildToolCallExample([
+    { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } },
+  ]);
+  assert.equal(example, '<tool_call>{"name":"bash","arguments":{"command":"ls -la"}}</tool_call>');
 });
 
 test("OpenAI Chat 流式：调用内置工具块中止并按纠偏提示重试，随后输出标准 tool_calls", async () => {

@@ -307,6 +307,7 @@ export async function handleChatCompletions(
               ? buildToolCallCorrectionPrompt(norm.prompt, {
                   reason: retryReason.slice("malformed_tool_call:".length),
                   allowedNames: norm.allowedToolNames,
+            example: norm.toolCallExample,
                 })
               : builtin
                 ? buildBuiltinToolCorrectionPrompt(norm.prompt, {
@@ -315,6 +316,7 @@ export async function handleChatCompletions(
                       toolName: retryReason.split(":").slice(2).join(":"),
                     },
                     allowedNames: norm.allowedToolNames,
+            example: norm.toolCallExample,
                   })
                 : buildNudgedPrompt(norm.prompt);
             currentEvents = _run({
@@ -419,6 +421,7 @@ export async function handleChatCompletions(
         retryPrompt = buildBuiltinToolCorrectionPrompt(norm.prompt, {
           event: builtin,
           allowedNames: norm.allowedToolNames,
+            example: norm.toolCallExample,
         });
         continue;
       }
@@ -438,6 +441,7 @@ export async function handleChatCompletions(
       retryPrompt = buildToolCallCorrectionPrompt(norm.prompt, {
         reason: malformed[0].reason || "invalid_json",
         allowedNames: norm.allowedToolNames,
+            example: norm.toolCallExample,
       });
       continue;
     }

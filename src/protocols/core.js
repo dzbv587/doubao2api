@@ -28,7 +28,7 @@ import {
   pruneConversationRecords,
   acquireConversationLock,
 } from "../store/conversations.js";
-import { normalizeTools, normalizeToolChoice, buildToolsSystemPrompt, formatToolCallTag } from "../translate/tools.js";
+import { normalizeTools, normalizeToolChoice, buildToolsSystemPrompt, buildToolCallExample, formatToolCallTag } from "../translate/tools.js";
 import { shortHash, buildTracePayload } from "../trace.js";
 import { log } from "../logger.js";
 
@@ -116,6 +116,7 @@ export async function normalize({
     memoryProfileKey: resolvedProfile,
     toolsEnabled: normalizedTools.length > 0 && normalizedChoice.mode !== "none",
     allowedToolNames: normalizedTools.map((t) => t.name),
+    toolCallExample: buildToolCallExample(normalizedTools),
   };
 }
 
