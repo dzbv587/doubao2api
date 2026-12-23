@@ -61,7 +61,7 @@ doubao2api（/v1/chat/completions · /v1/responses · /v1/messages）
 
 `model` 字段支持精确 key、显示名与别名（`deepseek` / `kimi` / `kimi-flash` / `glm` / `qwen` / `mimo` / `doubao` / `auto` / `fast` / `expert`）。
 
-> **对外模型白名单（可选）**：在 `data/config.json` 配置 `allowedModels`（或环境变量 `DOB_ALLOWED_MODELS`）后，仅白名单内模型会出现在 `/v1/models` 中并可被调用；其余模型（含别名解析目标）会返回 `400 invalid_request_error`「模型不可用」。当前部署仅开放 Kimi K3.1 Pro、Kimi K3.1 Pro 高速、MiMo V2.6 Pro、Qwen 3.8 Max 四个模型。
+> **对外模型白名单（可选）**：在 `data/config.json` 配置 `allowedModels`（或环境变量 `DOB_ALLOWED_MODELS`）后，仅白名单内模型会出现在 `/v1/models` 中并可被调用；其余模型（含别名解析目标）会返回 `400 invalid_request_error`「模型不可用」。当前部署仅开放 Kimi K3.1 Pro、Kimi K3.1 Pro 高速两个模型。
 
 > **思考强度映射（OpenAI `reasoning_effort`）**：`off/none` → `0`（关闭，不回落默认档）；`minimal` → `3`；`low` → `4`；`medium` → `5`；`high` → `6`；`xhigh` / `max` → `7`。随后按各模型实际合法档位对齐（例如 Qwen 为 `3/5/6`，`low(4)` 取较低档 `3`）。pi 客户端需在模型配置的 `thinkingLevelMap` 中加 `"off": "off"`，关闭思考时才会把 `off` 传给网关；不传 `reasoning_effort` 仍按模型默认档处理。
 
