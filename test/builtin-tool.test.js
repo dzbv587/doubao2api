@@ -145,6 +145,9 @@ test("提示词：工具协议明确禁止豆包内置工具与沙盒路径", ()
   assert.match(prompt, /\/home\/user\/Doubao/);
   assert.match(prompt, /禁止在正文中声称已创建文件/);
   assert.match(prompt, /禁止使用原生 function calling/);
+  assert.match(prompt, /客户端当前工作区/);
+  assert.match(prompt, /内置浏览器/);
+  assert.match(prompt, /沙盒预览/);
   assert.match(prompt, /"name":"bash"/);
 
   const corr = buildBuiltinToolCorrectionPrompt(prompt, {
@@ -155,6 +158,8 @@ test("提示词：工具协议明确禁止豆包内置工具与沙盒路径", ()
   assert.match(corr, /\[内置工具拦截纠偏\]/);
   assert.match(corr, /文件\/Shell 操作「shell」/);
   assert.match(corr, /可用外部函数只有：bash/);
+  assert.match(corr, /内置浏览器/);
+  assert.match(corr, /客户端当前工作区/);
   assert.match(corr, /"command":"ls -la"/);
   assert.equal(corr.includes("{...}"), false, "不应出现会被模型照抄的省略号占位模板");
   assert.match(builtinToolBlockedMessage({ kind: "link", toolName: "demo" }), /BUILTIN|中止/);
