@@ -93,15 +93,38 @@ test("SSE 解析：识别内置工具块并去重，忽略耗时块", async () =
 test("extractBuiltinToolBlock: 只识别已知内置块", () => {
   assert.equal(extractBuiltinToolBlock({ block_type: 10000 }), null);
   assert.equal(extractBuiltinToolBlock({ block_type: 10091, content: { elapsed_block: {} } }), null);
-  // 仅有摘要的占位进度块不拦截
+  // 仅有摘要/进度字段的占位块不拦截（真实上游带 operation_type=1、scene=1）
   assert.equal(
     extractBuiltinToolBlock({
       block_type: 10019,
       block_id: "placeholder",
-      content: { file_operation_block: { header: { summary: "继续处理任务中" } } },
+      content: {
+        file_operation_block: {
+          operation_type: 1,
+          scene: 1,
+          header: { summary: "继续处理任务中" },
+        },
+      },
     }),
     null,
   );
+  // 占位块后续 patch 带上真实 file_type / display_content 后才算调用
+  const real = extractBuiltinToolBlock({
+    block_type: 10019,
+    block_id: "placeholder",
+    content: {
+      file_operation_block: {
+        operation_type: 1,
+        scene: 1,
+        file_type: "shell",
+        file_content_type: "shell",
+        display_content: { operation: "ls -la", result: "total 12", exit_code: 0 },
+      },
+    },
+  });
+  assert.equal(real.kind, "file_operation");
+  assert.equal(real.toolName, "shell");
+  assert.equal(real.detail, "ls -la");
   const fo = extractBuiltinToolBlock({
     block_type: 10019,
     block_id: "x",

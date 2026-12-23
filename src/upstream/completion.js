@@ -354,8 +354,14 @@ export function extractBuiltinToolBlock(b) {
   const fb = c.file_block;
   const lb = c.link_block;
   if (fo && typeof fo === "object") {
-    // 仅 "头部摘要/占位提示" 的进度块不算真正调用工具，等后续 patch 带上具体字段再拦截
-    if (!fo.file_type && !fo.file_content_type && !fo.file_name && !fo.display_content && fo.operation_type == null) {
+    // 仅含 header.summary / operation_type / scene 的进度占位块（如“继续处理任务中”）不算真正调用工具，
+    // 等后续 patch 带上具体 file_type 或 display_content 再拦截
+    const dc = fo.display_content && typeof fo.display_content === "object" ? fo.display_content : null;
+    const hasFileMeta = Boolean(fo.file_type || fo.file_content_type || fo.file_name);
+    const hasDisplay = Boolean(
+      dc && (dc.operation || dc.result || dc.exit_code != null || dc.file_name || dc.path),
+    );
+    if (!hasFileMeta && !hasDisplay) {
       return null;
     }
     kind = "file_operation";
