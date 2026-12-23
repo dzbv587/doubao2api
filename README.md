@@ -61,6 +61,8 @@ doubao2api（/v1/chat/completions · /v1/responses · /v1/messages）
 
 `model` 字段支持精确 key、显示名与别名（`deepseek` / `kimi` / `kimi-flash` / `glm` / `qwen` / `mimo` / `doubao` / `auto` / `fast` / `expert`）。
 
+> **对外模型白名单（可选）**：在 `data/config.json` 配置 `allowedModels`（或环境变量 `DOB_ALLOWED_MODELS`）后，仅白名单内模型会出现在 `/v1/models` 中并可被调用；其余模型（含别名解析目标）会返回 `400 invalid_request_error`「模型不可用」。当前部署仅开放 Kimi K3.1 Pro、Kimi K3.1 Pro 高速、MiMo V2.6 Pro、Qwen 3.8 Max 四个模型。
+
 > **思考强度映射（OpenAI `reasoning_effort`）**：`off/none` → `0`（关闭，不回落默认档）；`minimal` → `3`；`low` → `4`；`medium` → `5`；`high` → `6`；`xhigh` / `max` → `7`。随后按各模型实际合法档位对齐（例如 Qwen 为 `3/5/6`，`low(4)` 取较低档 `3`）。pi 客户端需在模型配置的 `thinkingLevelMap` 中加 `"off": "off"`，关闭思考时才会把 `off` 传给网关；不传 `reasoning_effort` 仍按模型默认档处理。
 
 > **服务端会话复用（可选）**：在请求头携带 `x-doubao-conversation-id: new`（创建可复用会话）或传入响应头返回的 `x-doubao-conversation-id: <cid>` 即可在豆包服务端延续多轮上下文；复用模式下会自动跳过临时会话删除。
@@ -200,7 +202,8 @@ curl http://127.0.0.1:8787/v1/responses \
 | `DOB_HOST` | `127.0.0.1` | 监听地址；容器或局域网/公网直接访问改 `0.0.0.0` |
 | `DOB_PORT` | `8787` | 监听端口 |
 | `DOB_DATA_DIR` | `./data` | 运行期数据目录（含账号、用户、Key、模型缓存） |
-| `DOB_DEFAULT_MODEL` | `person-deepseek-v4-1-flash-261017` | 未指定 `model` 时的默认模型 |
+| `DOB_DEFAULT_MODEL` | `person-kimi-k3-1-pro-highspeed-261111` | 未指定 `model` 时的默认模型 |
+| `DOB_ALLOWED_MODELS` / `allowedModels` | 空（不限制） | 模型白名单（数组或逗号分隔 key）：`/v1/models` 只返回白名单内模型，请求白名单外模型直接返回 400「模型不可用」 |
 | `DOB_REASONING` | `5` | 默认推理档位（自动对齐模型支持档位） |
 | `DOB_THIRD_PARTY_NORMAL_CHAT` | `true` | `person-*` 第三方模型走普通对话模式（避免被豆包工作内置插件带偏工具调用），设 `0` 回退工作模式 |
 | `DOB_AUTO_DELETE_CONVERSATION` | `true` | 对话结束后自动清理豆包侧临时会话 |

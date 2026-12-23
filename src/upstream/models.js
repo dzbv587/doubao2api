@@ -222,24 +222,37 @@ async function refreshModelList() {
   return BUILTIN_MODELS;
 }
 
+/** 白名单过滤：按 allowedModels 顺序返回，未配置白名单时原样返回 */
+function filterAllowedModels(models) {
+  const allow = config.allowedModels;
+  if (!Array.isArray(allow) || !allow.length) return models;
+  const byKey = new Map(models.map((m) => [m.key, m]));
+  return allow.map((k) => byKey.get(k)).filter(Boolean);
+}
+
 /** 10 分钟内优先使用内存缓存，并发刷新共享同一次上游请求。 */
 export async function listModels({ force = false } = {}) {
   if (!force) {
     const cached = getCachedModels();
-    if (cached) return cached;
+    if (cached) return filterAllowedModels(cached);
   }
 
   refreshInFlight ??= refreshModelList().finally(() => {
     refreshInFlight = undefined;
   });
-  return refreshInFlight;
+  return filterAllowedModels(await refreshInFlight);
 }
 
 /** 把用户传来的 model 名解析成 model_item_key */
 export async function resolveModel(requested) {
   const models = await listModels();
+  const allow = Array.isArray(config.allowedModels) && config.allowedModels.length ? new Set(config.allowedModels) : null;
   const trimmed = requested == null ? "" : String(requested).trim();
-  if (!trimmed) return { key: config.defaultModel, model: models.find((m) => m.key === config.defaultModel) };
+  if (!trimmed) {
+    let key = config.defaultModel;
+    if (allow && !allow.has(key)) key = models[0]?.key || key;
+    return { key, model: models.find((m) => m.key === key) };
+  }
 
   const lower = trimmed.toLowerCase();
   // 1) 精确匹配 key
@@ -272,9 +285,15 @@ export async function resolveModel(requested) {
     }[lower];
     if (alias) hit = models.find((m) => m.key === alias) || { key: alias, itemId: inferItemId(alias) };
   }
-  if (!hit) {
-    // 未知模型：直接透传，并按 key 推算 itemId
-    return { key: trimmed, model: { key: trimmed, itemId: inferItemId(trimmed) } };
+  if (hit) {
+    if (allow && !allow.has(hit.key)) {
+      throw new Error(`模型不可用：${trimmed}（当前仅开放：${models.map((m) => m.key).join("、")}）`);
+    }
+    return { key: hit.key, model: hit };
   }
-  return { key: hit.key, model: hit };
+  if (allow) {
+    throw new Error(`模型不可用：${trimmed}（当前仅开放：${models.map((m) => m.key).join("、")}）`);
+  }
+  // 未知模型（未配置白名单时）：直接透传，并按 key 推算 itemId
+  return { key: trimmed, model: { key: trimmed, itemId: inferItemId(trimmed) } };
 }

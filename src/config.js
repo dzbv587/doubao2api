@@ -49,8 +49,17 @@ const cfg = {
   botId: process.env.DOB_BOT_ID || fileCfg.botId || "7338286299411103781",
 
   // 默认模型
-  defaultModel: process.env.DOB_DEFAULT_MODEL || fileCfg.defaultModel || "person-deepseek-v4-1-flash-261017",
+  defaultModel: process.env.DOB_DEFAULT_MODEL || fileCfg.defaultModel || "person-kimi-k3-1-pro-highspeed-261111",
   defaultReasoningEffort: Number(process.env.DOB_REASONING || fileCfg.defaultReasoningEffort || 5),
+
+  // 对外开放的模型白名单（数组或逗号分隔字符串；留空/不配表示不限制）
+  allowedModels: (() => {
+    const raw = process.env.DOB_ALLOWED_MODELS ?? fileCfg.allowedModels;
+    if (raw == null || raw === "") return null;
+    const list = Array.isArray(raw) ? raw : String(raw).split(",");
+    const keys = list.map((s) => String(s).trim()).filter(Boolean);
+    return keys.length ? keys : null;
+  })(),
 
   // 请求超时
   requestTimeoutMs: Number(process.env.DOB_TIMEOUT_MS || fileCfg.requestTimeoutMs || 300000),
