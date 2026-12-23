@@ -243,6 +243,15 @@ test("BUILTIN_MODELS: 含 MiMo V2.6 Pro / Flash", () => {
   assert.equal(flash.name, "MiMo V2.6 Flash");
 });
 
+test("BUILTIN_MODELS: 含 Kimi K3.2 Flash（3/5/7 三档）", () => {
+  const k = BUILTIN_MODELS.find((m) => m.key === "person-kimi-k3-2-flash");
+  assert.ok(k);
+  assert.equal(k.name, "Kimi K3.2 Flash");
+  assert.equal(k.itemId, 10001);
+  assert.deepEqual(k.levels, [3, 5, 7]);
+  assert.equal(k.defaultLevel, 5);
+});
+
 test("BUILTIN_MODELS: 三个 1M 模型都支持 256k/300k/1m", () => {
   for (const key of [
     "person-deepseek-v4-1-flash-261017",

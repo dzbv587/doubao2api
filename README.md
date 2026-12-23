@@ -49,6 +49,7 @@ doubao2api（/v1/chat/completions · /v1/responses · /v1/messages）
 | `person-kimi-k3-1-pro-261111` | Kimi K3.1 Pro | 3/4/5/6/7 | 第三方模型 |
 | `person-kimi-k3-1-pro-highspeed-261111` | Kimi K3.1 Pro 高速 | 3/4/5/6/7 | 第三方模型 |
 | `person-kimi-k3-261111` | Kimi K3 | 3/4/5/6/7 | 第三方模型 |
+| `person-kimi-k3-2-flash` | Kimi K3.2 Flash | 3/5/7 | 第三方模型 |
 | `person-glm-5-3-261111` | GLM 5.3 | 3/5/7 | 第三方模型 |
 | `person-glm-5-3-flash-261111` | GLM 5.3 Flash | 3/5/7 | 第三方模型 |
 | `person-qwen4-max` / `person-qwen3-8-max` / `person-qwen3-8-flash` | Qwen 系列 | 3/5/6 | 第三方模型 |
@@ -58,7 +59,7 @@ doubao2api（/v1/chat/completions · /v1/responses · /v1/messages）
 | `9` | 自动 | 3/4/5 | 上游自动路由 |
 | `doubao-fast` / `doubao-expert` | 豆包极速 / 豆包专家 | 0 | 普通对话模式（不注入办公人设） |
 
-`model` 字段支持精确 key、显示名与别名（`deepseek` / `kimi` / `glm` / `qwen` / `mimo` / `doubao` / `auto` / `fast` / `expert`）。
+`model` 字段支持精确 key、显示名与别名（`deepseek` / `kimi` / `kimi-flash` / `glm` / `qwen` / `mimo` / `doubao` / `auto` / `fast` / `expert`）。
 
 > **思考强度映射（OpenAI `reasoning_effort`）**：`off/none` → `0`（关闭，不回落默认档）；`minimal` → `3`；`low` → `4`；`medium` → `5`；`high` → `6`；`xhigh` / `max` → `7`。随后按各模型实际合法档位对齐（例如 Qwen 为 `3/5/6`，`low(4)` 取较低档 `3`）。pi 客户端需在模型配置的 `thinkingLevelMap` 中加 `"off": "off"`，关闭思考时才会把 `off` 传给网关；不传 `reasoning_effort` 仍按模型默认档处理。
 
