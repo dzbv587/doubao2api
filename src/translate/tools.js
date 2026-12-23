@@ -112,22 +112,28 @@ export function buildToolsSystemPrompt(tools, toolChoice) {
     return "本轮禁止调用任何外部工具，请直接用纯文本回答用户。";
   }
 
+  const examples = tools
+    .filter((t) => t && t.name)
+    .slice(0, 2)
+    .map((t) => buildToolCallExample([t]))
+    .filter(Boolean);
+  const exampleName = tools.find((t) => t && t.name)?.name || "函数名";
+
   const lines = [
     "[外部工具调用协议]",
     "客户端为你提供以下外部函数。若需要调用工具，必须严格使用如下格式输出调用请求（支持连续输出多个标签）：",
     '<tool_call>{"name":"函数名","arguments":{"参数名":"参数值"}}</tool_call>',
     "格式要求（必须全部满足）：",
-    "1. 标签内必须是严格合法的 JSON，包含 name（字符串）和 arguments（JSON 对象）两个字段；",
+    "1. 标签内必须是严格合法的 JSON，包含 name（字符串）和 arguments（JSON 对象）两个字段；name 必须与下方可用工具列表中的函数名完全一致（区分大小写）；",
     "2. 调用工具时直接输出 <tool_call>...</tool_call>，不要用 Markdown 代码块包裹，不要伪造工具执行结果；",
     "3. 严格 JSON 转义：JSON 字符串里的反斜杠必须双写，例如 shell 的 \\; 要写成 \\\\;，正则 \\d 要写成 \\\\d；双引号必须写成 \\\"；",
     "4. 花括号必须严格配对，arguments 对象结束后只保留一个 } 闭合外层对象，禁止多写或漏写括号；字符串内不得出现裸换行；",
     "5. 收到 [工具返回 ...] 后，再结合返回内容回答用户或继续调用其他工具。",
     "",
     "正确示例：",
-    '<tool_call>{"name":"bash","arguments":{"command":"grep -n \\"foo\\" a.txt | sort","timeout":30}}</tool_call>',
-    '<tool_call>{"name":"bash","arguments":{"command":"find . -type f -exec stat --printf \'%y %n\\\\n\' {} \\\\; | sort -k1,1r","timeout":30}}</tool_call>',
+    ...examples,
     "错误示例（禁止，含非法转义 \\; 和多写的闭合花括号）：",
-    '<tool_call>{"name":"bash","arguments":{"command":"find . -exec ls \\;","timeout":30}}}</tool_call>',
+    `<tool_call>{"name":"${exampleName}","arguments":{"command":"find . -exec ls \\;","timeout":30}}}</tool_call>`,
   ];
 
   if (choice.mode === "required") {
@@ -144,9 +150,10 @@ export function buildToolsSystemPrompt(tools, toolChoice) {
     "客户端只支持上面声明的外部函数（即 <tool_call> 协议）。你没有任何豆包内置工具（shell、文件读写/编辑、目录浏览、沙盒、浏览器/联网搜索、截图、任务/定时任务、应用发布、技能或插件等），也没有 /home/user/Doubao/... 之类的沙盒目录。",
     "禁止调用、模拟或依赖任何内置工具；禁止在正文中声称已创建文件、已执行命令、已截图或已发布应用/链接。所有文件与命令操作必须通过外部函数完成；若本轮外部函数中没有能完成请求的工具，直接用文本说明缺少什么工具，不要改用内置能力。",
     "注意：只能以纯文本输出上述 <tool_call> 标签，禁止使用原生 function calling / tool_calls 机制直接调用任何函数（上游会把它当作豆包内置工具在沙盒中执行，客户端收不到）。",
+    "",
+    "可用工具列表：",
   );
 
-  lines.push("", "可用工具列表：");
   for (const t of tools) {
     const desc = t.description ? ` - ${t.description}` : "";
     const schema = JSON.stringify(t.parameters || { type: "object", properties: {} });
@@ -456,8 +463,13 @@ function parseToolCallBody(raw, allowedNames, idPrefix) {
 
   const name = typeof obj.name === "string" ? obj.name.trim() : "";
   if (!name) return { ok: false, reason: "missing_name" };
+  // 大小写容错：模型把 Bash 写成 bash 时唯一匹配则映射回声明的工具名
+  let resolvedName = name;
   if (allowedNames && allowedNames.size > 0 && !allowedNames.has(name)) {
-    return { ok: false, reason: "unknown_tool" };
+    const lower = name.toLowerCase();
+    const matches = [...allowedNames].filter((n) => String(n).toLowerCase() === lower);
+    if (matches.length === 1) resolvedName = matches[0];
+    else return { ok: false, reason: "unknown_tool" };
   }
 
   let args = obj.arguments ?? obj.parameters ?? obj.input ?? {};
@@ -477,7 +489,7 @@ function parseToolCallBody(raw, allowedNames, idPrefix) {
     ok: true,
     call: {
       id: newToolCallId(idPrefix),
-      name,
+      name: resolvedName,
       arguments: args,
       argumentsJson: JSON.stringify(args),
     },

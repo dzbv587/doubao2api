@@ -423,10 +423,21 @@ test("buildToolsSystemPrompt: 明确 JSON 转义规则并给出正反例", () =>
   assert.match(prompt, /反斜杠必须双写/);
   assert.match(prompt, /正确示例/);
   assert.match(prompt, /错误示例/);
-  // 正确示例里 shell 的 \; 已按 JSON 写法双写，错误示例里保留了单反斜杠 \; 与多余的 }
-  assert.ok(prompt.includes("{} \\\\;"), "正确示例应展示双反斜杠转义");
+  // 正确示例按声明的真实工具名/参数生成；错误示例保留单反斜杠 \; 与多余的 }
+  assert.ok(prompt.includes('"name":"get_weather"'), "正确示例应使用声明的真实工具名");
   assert.ok(prompt.includes("ls \\;"), "错误示例应展示非法转义");
   assert.ok(prompt.includes("}}}</tool_call>"), "错误示例应展示多写的闭合花括号");
+
+  // 模型把工具名大小写写错时，唯一匹配应映射到声明名称
+  const r = parseToolCallsFromText('<tool_call>{"name":"get_weather","arguments":{"city":"x"}}</tool_call>', {
+    allowedNames: ["get_weather", "Get_Time"],
+  });
+  assert.equal(r.toolCalls.length, 1);
+  const r2 = parseToolCallsFromText('<tool_call>{"name":"get_time","arguments":{}}</tool_call>', {
+    allowedNames: ["get_weather", "Get_Time"],
+  });
+  assert.equal(r2.toolCalls.length, 1);
+  assert.equal(r2.toolCalls[0].name, "Get_Time");
 });
 
 test("parseToolCallsFromText: 非法标签返回 malformedToolCalls 且不吞正文", () => {

@@ -145,6 +145,7 @@ test("提示词：工具协议明确禁止豆包内置工具与沙盒路径", ()
   assert.match(prompt, /\/home\/user\/Doubao/);
   assert.match(prompt, /禁止在正文中声称已创建文件/);
   assert.match(prompt, /禁止使用原生 function calling/);
+  assert.match(prompt, /"name":"bash"/);
 
   const corr = buildBuiltinToolCorrectionPrompt(prompt, {
     event: { kind: "file_operation", toolName: "shell", detail: "pwd" },
