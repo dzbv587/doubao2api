@@ -66,7 +66,7 @@ export async function handleResponses(
       memoryProfileKey: payload.memory_profile_key ?? payload.context_length,
     });
   } catch (e) {
-    return { error: errResp(e.message) };
+    return { error: errResp(e.message, { status: e.httpStatus || 400, code: e.code || null }) };
   }
 
   const responseId = rid("resp");

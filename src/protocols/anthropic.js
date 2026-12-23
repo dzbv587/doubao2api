@@ -51,7 +51,7 @@ export async function handleAnthropicMessages(
       memoryProfileKey: payload.memory_profile_key ?? payload.context_length,
     });
   } catch (e) {
-    return { error: errResp(e.message) };
+    return { error: errResp(e.message, { status: e.httpStatus || 400 }) };
   }
 
   const id = mid();

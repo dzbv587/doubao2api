@@ -4,6 +4,8 @@
 import { config } from "../config.js";
 import { resolveModel } from "../upstream/models.js";
 import { streamCompletion, scheduleDeleteConversation } from "../upstream/completion.js";
+import { prepareAttachments } from "../upstream/upload.js";
+import { extractImages } from "../translate/media.js";
 import { UpstreamError, classifyUpstreamError } from "../upstream/client.js";
 import {
   getCandidateAccounts,
@@ -72,8 +74,17 @@ export async function normalize({
     budgetChars: config.toolPromptBudgetChars,
   });
   const toolSchemas = Object.fromEntries(normalizedTools.map((t) => [t.name, t.parameters]));
+  let images = [];
+  let historyImageCount = 0;
+  let imageKeys = null;
+  if (config.imageInput) {
+    const extracted = extractImages(messages, { maxCount: config.imageMaxCount });
+    images = extracted.images;
+    historyImageCount = extracted.historyImageCount;
+    imageKeys = extracted.imageKeys;
+  }
   const prompt = messagesToPrompt(messages, { toolsPrompt });
-  const promptPlan = buildPromptPlan(messages, { toolsPrompt });
+  const promptPlan = buildPromptPlan(messages, { toolsPrompt, imageKeys });
   const { key: modelKey, model: info } = await resolveModel(model);
   const rawEffort = reasoning ?? info?.defaultLevel ?? defaultEffort ?? 5;
   // 0 表示明确关闭思考（off），不参与档位夹取，避免被对齐到最低思考档
@@ -121,11 +132,15 @@ export async function normalize({
     allowedToolNames: normalizedTools.map((t) => t.name),
     toolSchemas,
     toolCallExample: buildToolCallExample(normalizedTools),
+    images,
+    historyImageCount,
   };
 }
 
 function toUpstreamError(err) {
   if (err instanceof UpstreamError) return err;
+  // 图片输入阶段的调用方错误（格式/大小/SSRF 等）：保留 code 与 httpStatus，不按普通上游错误处理
+  if (err?.kind === "image" || err?.isImage) return err;
   const message = err?.message || String(err || "上游调用失败");
   const classified = classifyUpstreamError({
     status: err?.status,
@@ -175,9 +190,12 @@ export async function* run({
   trace = null,
   allowedToolNames = [],
   toolsEnabled = false,
+  images = [],
+  historyImageCount = 0,
   // 供单测注入的依赖钩子
   _getCandidates = getCandidateAccounts,
   _streamCompletion = streamCompletion,
+  _prepareAttachments = prepareAttachments,
   _markSuccess = markAccountSuccess,
   _markFailure = markAccountFailure,
   _deleteConversation = scheduleDeleteConversation,
@@ -333,6 +351,12 @@ export async function* run({
       }
 
       try {
+        let attachments = [];
+        if (Array.isArray(images) && images.length) {
+          const prepared = await _prepareAttachments(images, acc, { signal });
+          attachments = prepared.attachments || [];
+          traceUpdate({ images: { ...prepared.stats, historySkipped: historyImageCount } });
+        }
         const stream = _streamCompletion({
           text,
           modelKey: upstreamModelKey,
@@ -347,6 +371,7 @@ export async function* run({
           keepConversation: attemptKeepConversation,
           account: acc,
           signal,
+          attachments,
         });
 
         for await (const ev of stream) {
@@ -429,6 +454,17 @@ export async function* run({
         if (signal?.aborted || err?.name === "AbortError") throw err;
         const uerr = toUpstreamError(err);
         lastErrKind = uerr.kind || "";
+        if (uerr.kind === "image") {
+          // 调用方图片错误（过大/格式不支持/SSRF 等）：不标记账号失败、不切号，直接返回
+          yield {
+            type: "error",
+            message: uerr.displayMessage || uerr.message,
+            code: uerr.code ?? null,
+            kind: "image",
+            httpStatus: uerr.httpStatus || 400,
+          };
+          return;
+        }
         if (!committed && FAILOVER_KINDS.has(uerr.kind)) {
           _markFailure(acc.id, uerr);
           lastErr = uerr;
@@ -589,23 +625,43 @@ export function anthropicToMessages({ system, messages }) {
       continue;
     }
 
-    const textParts = [];
+    const parts = [];
+    let hasImage = false;
     const flushText = () => {
-      if (textParts.length) {
-        out.push({ role, content: textParts.join("\n") });
-        textParts.length = 0;
+      if (!parts.length) return;
+      if (hasImage) {
+        out.push({
+          role,
+          content: parts.map((p) => (typeof p === "string" ? { type: "text", text: p } : p)),
+        });
+      } else {
+        out.push({ role, content: parts.join("\n") });
       }
+      parts.length = 0;
+      hasImage = false;
     };
 
     for (const b of m.content) {
       if (typeof b === "string") {
-        if (b) textParts.push(b);
+        if (b) parts.push(b);
       } else if (b?.type === "text") {
-        if (b.text) textParts.push(b.text);
+        if (b.text) parts.push(b.text);
       } else if (b?.type === "image") {
-        textParts.push("[图片]");
+        const src = b.source || {};
+        if (src.type === "base64" && src.data) {
+          parts.push({
+            type: "image_url",
+            image_url: { url: `data:${src.media_type || "image/png"};base64,${src.data}` },
+          });
+          hasImage = true;
+        } else if (src.type === "url" && src.url) {
+          parts.push({ type: "image_url", image_url: { url: src.url } });
+          hasImage = true;
+        } else {
+          parts.push("[图片]");
+        }
       } else if (b?.type === "tool_use" && b.name) {
-        textParts.push(formatToolCallTag(b.name, b.input));
+        parts.push(formatToolCallTag(b.name, b.input));
       } else if (b?.type === "tool_result") {
         flushText();
         out.push({
@@ -647,13 +703,39 @@ export function responsesToMessages({ instructions, input }) {
           content: typeof item.output === "string" ? item.output : JSON.stringify(item.output ?? ""),
         });
       } else if (item.type === "message" || item.role) {
-        const text = Array.isArray(item.content)
-          ? item.content
-              .map((c) => (typeof c === "string" ? c : c?.text || (c?.type === "input_image" ? "[图片]" : "")))
-              .filter(Boolean)
-              .join("\n")
-          : String(item.content ?? "");
-        out.push({ role: item.role === "assistant" ? "assistant" : "user", content: text });
+        let contentOut;
+        if (Array.isArray(item.content)) {
+          const parts = [];
+          for (const c of item.content) {
+            if (typeof c === "string") {
+              if (c) parts.push(c);
+              continue;
+            }
+            if (!c || typeof c !== "object") continue;
+            if (c.type === "input_image" || c.type === "image_url") {
+              const raw = c.type === "image_url" ? c.image_url?.url ?? c.image_url : c.image_url ?? c.url;
+              const url = typeof raw === "string" ? raw : raw?.url;
+              if (url) {
+                parts.push({ type: "image_url", image_url: { url } });
+                continue;
+              }
+            }
+            if (c.text) parts.push(c.text);
+          }
+          const hasImage = parts.some((p) => typeof p !== "string");
+          if (hasImage) {
+            contentOut = parts.map((p) => (typeof p === "string" ? { type: "text", text: p } : p));
+          } else {
+            contentOut = parts.join("\n");
+          }
+        } else {
+          contentOut = String(item.content ?? "");
+        }
+        out.push({ role: item.role === "assistant" ? "assistant" : "user", content: contentOut });
+      } else if (item.type === "input_image" || item.type === "image_url") {
+        const raw = item.type === "image_url" ? item.image_url?.url ?? item.image_url : item.image_url ?? item.url;
+        const url = typeof raw === "string" ? raw : raw?.url;
+        if (url) out.push({ role: "user", content: [{ type: "image_url", image_url: { url } }] });
       } else if (item.type === "input_text" || item.type === "text") {
         out.push({ role: "user", content: item.text || "" });
       }

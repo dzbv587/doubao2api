@@ -127,6 +127,45 @@ function sleep(ms, signal) {
  * - agentMode = 2（普通对话模式）：doubao-fast ("0") / doubao-expert ("3")，need_deep_think=0，conversation_mode="1"，mode_id="1"
  * - conversationId 非空时复用已有上游会话（need_create_conversation=false）
  */
+/** 图片附件块（block_type 10052，type=1）：字段与 2026-12-23 实测可被模型识别的结构一致 */
+export function buildImageAttachmentBlock(att) {
+  const fmt = att?.format || "png";
+  const name = att?.filename || `image.${fmt === "jpeg" ? "jpeg" : fmt}`;
+  return {
+    block_type: 10052,
+    content: {
+      attachment_block: {
+        attachments: [
+          {
+            type: 1,
+            identifier: randomUUID(),
+            image: {
+              name,
+              uri: att.uri,
+              image_ori: {
+                url: att.cdnUrl || "",
+                width: Number(att.width) || 0,
+                height: Number(att.height) || 0,
+                format: fmt,
+                url_formats: {},
+              },
+            },
+            parse_state: 0,
+            review_state: 0,
+          },
+        ],
+      },
+      pc_event_block: "",
+    },
+    block_id: randomUUID(),
+    parent_id: "",
+    meta_info: [],
+    append_fields: [],
+    is_finish: true,
+    patch_type: 2,
+  };
+}
+
 export function buildCompletionBody({
   text,
   modelKey,
@@ -138,6 +177,7 @@ export function buildCompletionBody({
   modelExtraParams,
   memoryProfileKey,
   conversationId = "",
+  attachments = [],
 }) {
   const localMessageId = randomUUID();
   const resolvedAgentMode = Number.isFinite(Number(agentMode)) ? Number(agentMode) : 1;
@@ -157,6 +197,22 @@ export function buildCompletionBody({
         : { total_window_size: "256000" };
   const reuseCid = String(conversationId || "").trim();
 
+  const attachmentBlocks = (Array.isArray(attachments) ? attachments : [])
+    .filter((att) => att && att.uri)
+    .map((att) => buildImageAttachmentBlock(att));
+  const textBlock = {
+    block_type: 10000,
+    content: {
+      text_block: { text, icon_url: "", icon_url_dark: "", summary: "" },
+      pc_event_block: "",
+    },
+    block_id: randomUUID(),
+    parent_id: "",
+    meta_info: [],
+    extra_info: {},
+    append_fields: [],
+  };
+
   return {
     client_meta: {
       local_conversation_id: `local_${Date.now()}${Math.floor(Math.random() * 1000)}`,
@@ -169,20 +225,7 @@ export function buildCompletionBody({
     messages: [
       {
         local_message_id: localMessageId,
-        content_block: [
-          {
-            block_type: 10000,
-            content: {
-              text_block: { text, icon_url: "", icon_url_dark: "", summary: "" },
-              pc_event_block: "",
-            },
-            block_id: randomUUID(),
-            parent_id: "",
-            meta_info: [],
-            extra_info: {},
-            append_fields: [],
-          },
-        ],
+        content_block: [...attachmentBlocks, textBlock],
         message_status: 0,
       },
     ],
@@ -586,6 +629,7 @@ export async function* streamCompletion({
   memoryProfileKey,
   conversationId = "",
   keepConversation = false,
+  attachments = [],
   account,
   signal,
   maxRetries = config.maxRetries,
@@ -635,6 +679,7 @@ export async function* streamCompletion({
         modelExtraParams,
         memoryProfileKey,
         conversationId,
+        attachments,
       });
 
       let emittedContent = false;
