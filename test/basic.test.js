@@ -231,6 +231,18 @@ test("BUILTIN_MODELS: 含 DeepSeek V4.1 Flash", () => {
   assert.deepEqual(ds.contextProfiles, ["256k", "300k", "1m"]);
 });
 
+test("BUILTIN_MODELS: 含 MiMo V2.6 Pro / Flash", () => {
+  const pro = BUILTIN_MODELS.find((m) => m.key === "person-mimo-v2-6-pro");
+  assert.ok(pro);
+  assert.equal(pro.name, "MiMo V2.6 Pro");
+  assert.equal(pro.itemId, 10001);
+  assert.deepEqual(pro.levels, [3, 4, 5]);
+  assert.equal(pro.defaultLevel, 5);
+  const flash = BUILTIN_MODELS.find((m) => m.key === "person-mimo-v2-6-flash");
+  assert.ok(flash);
+  assert.equal(flash.name, "MiMo V2.6 Flash");
+});
+
 test("BUILTIN_MODELS: 三个 1M 模型都支持 256k/300k/1m", () => {
   for (const key of [
     "person-deepseek-v4-1-flash-261017",
