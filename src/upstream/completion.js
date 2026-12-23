@@ -333,6 +333,61 @@ function extractThinkingTitle(b) {
   return String(tb.streaming_title || tb.finish_title || "").trim();
 }
 
+/**
+ * 识别豆包工作模式内置 Agent 工具链产生的非正文块：
+ *   10019 file_operation_block（shell/读写文件等）
+ *   10024 generic_tool_block（TaskOutput 等）
+ *   10068 gui_tool_block（Wait 等）
+ *   10020 file_block（沙盒交付文件）
+ *   10051 link_block（应用/网页发布链接）
+ * 这些块意味着模型走了豆包沙盒而不是客户端声明的外部工具，工具模式下需要拦截。
+ */
+export function extractBuiltinToolBlock(b) {
+  if (!b || typeof b !== "object") return null;
+  const c = b.content && typeof b.content === "object" ? b.content : {};
+  let kind = "";
+  let toolName = "";
+  let detail = "";
+  const fo = c.file_operation_block;
+  const gt = c.generic_tool_block;
+  const gui = c.gui_tool_block;
+  const fb = c.file_block;
+  const lb = c.link_block;
+  if (fo && typeof fo === "object") {
+    // 仅 "头部摘要/占位提示" 的进度块不算真正调用工具，等后续 patch 带上具体字段再拦截
+    if (!fo.file_type && !fo.file_content_type && !fo.file_name && !fo.display_content && fo.operation_type == null) {
+      return null;
+    }
+    kind = "file_operation";
+    toolName = String(fo.file_type || fo.file_content_type || fo.file_name || fo.header?.summary || "file_operation");
+    detail = String(fo.file_name || fo.display_content?.operation || fo.header?.summary || "");
+  } else if (gt && typeof gt === "object") {
+    if (!gt.tool_name) return null;
+    kind = "generic_tool";
+    toolName = String(gt.tool_name);
+    detail = String(gt.summary || gt.title || "");
+  } else if (gui && typeof gui === "object") {
+    if (!gui.tool_name) return null;
+    kind = "gui_tool";
+    toolName = String(gui.tool_name);
+    detail = String(gui.header?.summary || "");
+  } else if (fb && typeof fb === "object") {
+    if (!fb.name && !fb.path) return null;
+    kind = "file";
+    toolName = String(fb.name || fb.type || "file");
+    detail = String(fb.path || fb.name || "");
+  } else if (lb && typeof lb === "object") {
+    if (!lb.url) return null;
+    kind = "link";
+    toolName = String(lb.name || "link");
+    detail = String(lb.url || lb.name || "");
+  } else {
+    return null;
+  }
+  const key = b.block_id ? String(b.block_id) : `${kind}:${toolName}:${detail}`;
+  return { key, kind, toolName, detail };
+}
+
 /** 把解析好的上游 SSE 事件序列转换为统一内部事件流（便于单测） */
 export async function* consumeSSEEvents(sseEvents) {
   let conversationId = null;
@@ -342,6 +397,7 @@ export async function* consumeSSEEvents(sseEvents) {
   let finishSeen = false;
   let activeMainTextBlockId = null;
   let lastReasoning = "";
+  const seenBuiltinBlocks = new Set();
 
   for await (const { event, data } of sseEvents) {
     switch (event) {
@@ -367,6 +423,11 @@ export async function* consumeSSEEvents(sseEvents) {
             lastReasoning = title;
             yield { type: "reasoning", text: title };
           }
+          const builtin = extractBuiltinToolBlock(b);
+          if (builtin && !seenBuiltinBlocks.has(builtin.key)) {
+            seenBuiltinBlocks.add(builtin.key);
+            yield { type: "builtin_tool", kind: builtin.kind, toolName: builtin.toolName, detail: builtin.detail };
+          }
           if (!isMainTextBlock(b)) continue;
           if (!b.is_finish && b.block_id) activeMainTextBlockId = b.block_id;
           const t = b?.content?.text_block?.text;
@@ -390,6 +451,11 @@ export async function* consumeSSEEvents(sseEvents) {
             if (title && title !== lastReasoning) {
               lastReasoning = title;
               yield { type: "reasoning", text: title };
+            }
+            const builtin = extractBuiltinToolBlock(b);
+            if (builtin && !seenBuiltinBlocks.has(builtin.key)) {
+              seenBuiltinBlocks.add(builtin.key);
+              yield { type: "builtin_tool", kind: builtin.kind, toolName: builtin.toolName, detail: builtin.detail };
             }
             if (isMainTextBlock(b)) {
               if (!b.is_finish) activeMainTextBlockId = b.block_id || "__main__";
@@ -661,7 +727,7 @@ export async function* streamCompletion({
             return;
           }
 
-          if (ev.type === "text" || ev.type === "reasoning") {
+          if (ev.type === "text" || ev.type === "reasoning" || ev.type === "builtin_tool") {
             emittedContent = true;
             // 已有输出后切换为“中途停滞”守卫
             armGuard(_stallTimeoutMs, "stall", `上游响应中途停滞超过 ${_stallTimeoutMs}ms，回复可能不完整`);

@@ -349,7 +349,13 @@ export async function* run({
             attemptCid = String(ev.conversationId);
             upstreamTouched = true;
           }
-          if (ev.type === "text" || ev.type === "reasoning" || ev.type === "meta" || ev.type === "end") {
+          if (
+            ev.type === "text" ||
+            ev.type === "reasoning" ||
+            ev.type === "builtin_tool" ||
+            ev.type === "meta" ||
+            ev.type === "end"
+          ) {
             upstreamTouched = true;
           }
 
@@ -376,7 +382,7 @@ export async function* run({
             return;
           }
 
-          if (ev.type === "text" || ev.type === "reasoning") {
+          if (ev.type === "text" || ev.type === "reasoning" || ev.type === "builtin_tool") {
             if (!committed) {
               committed = true;
               _markSuccess(acc.id);
@@ -509,7 +515,7 @@ export async function peekConversationMeta(events, { signal } = {}) {
       break;
     }
     const t = step.value?.type;
-    if (t === "text" || t === "reasoning" || t === "error" || t === "end") {
+    if (t === "text" || t === "reasoning" || t === "builtin_tool" || t === "error" || t === "end") {
       break;
     }
   }

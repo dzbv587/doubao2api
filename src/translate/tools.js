@@ -110,6 +110,14 @@ export function buildToolsSystemPrompt(tools, toolChoice) {
     lines.push("6. 仅在确实需要外部工具时输出 <tool_call>；若无需调用工具，直接正常文本作答，不要输出该标签。");
   }
 
+  lines.push(
+    "",
+    "[禁止调用内置工具]",
+    "客户端只支持上面声明的外部函数（即 <tool_call> 协议）。你没有任何豆包内置工具（shell、文件读写/编辑、目录浏览、沙盒、浏览器/联网搜索、截图、任务/定时任务、应用发布、技能或插件等），也没有 /home/user/Doubao/... 之类的沙盒目录。",
+    "禁止调用、模拟或依赖任何内置工具；禁止在正文中声称已创建文件、已执行命令、已截图或已发布应用/链接。所有文件与命令操作必须通过外部函数完成；若本轮外部函数中没有能完成请求的工具，直接用文本说明缺少什么工具，不要改用内置能力。",
+    "注意：只能以纯文本输出上述 <tool_call> 标签，禁止使用原生 function calling / tool_calls 机制直接调用任何函数（上游会把它当作豆包内置工具在沙盒中执行，客户端收不到）。",
+  );
+
   lines.push("", "可用工具列表：");
   for (const t of tools) {
     const desc = t.description ? ` - ${t.description}` : "";
@@ -469,6 +477,50 @@ export function buildToolCallCorrectionPrompt(
     `只输出需要调用工具时的标签（或正常回答正文），不要解释、不要用 Markdown 代码块包裹、不要复述上一条错误内容。\n` +
     `必须使用严格 JSON：字符串里的反斜杠双写（例如 shell 的 \\; 要写成 \\\\;），双引号写成 \\\"，` +
     `花括号严格配对且只保留必要的闭合括号，字符串内不要出现裸换行。`
+  );
+}
+
+const BUILTIN_KIND_TEXT = {
+  file_operation: "文件/Shell 操作",
+  generic_tool: "通用内置工具",
+  gui_tool: "GUI/等待工具",
+  file: "沙盒文件",
+  link: "应用/链接发布",
+};
+
+/** 格式化豆包内置工具事件的简短描述（用于日志/纠偏提示/错误信息） */
+export function describeBuiltinTool(ev = {}) {
+  const kind = String(ev.kind || "builtin");
+  const kindText = BUILTIN_KIND_TEXT[kind] || kind;
+  const name = ev.toolName ? `「${ev.toolName}」` : "";
+  const detail = ev.detail ? `（${String(ev.detail).slice(0, 80)}）` : "";
+  return `${kindText}${name}${detail}`;
+}
+
+/** 构造“模型调用了豆包内置工具”时的纠偏重试提示词（追加在原始 prompt 末尾） */
+export function buildBuiltinToolCorrectionPrompt(basePrompt, { event = {}, allowedNames = [] } = {}) {
+  const label = describeBuiltinTool(event);
+  const names =
+    Array.isArray(allowedNames) && allowedNames.length
+      ? `可用外部函数只有：${allowedNames.join("、")}。`
+      : "";
+  return (
+    `${basePrompt}\n\n[内置工具拦截纠偏]\n` +
+    `你上一条回复调用了豆包内置工具（${label}）。它只能在豆包沙盒里执行，客户端看不到也无法控制，本轮已被网关中止。\n` +
+    `严禁再使用任何豆包内置工具、沙盒、技能或发布能力；只能使用上面声明的外部函数。${names}\n` +
+    `请重新完成用户请求：需要读写文件、执行命令或查看本机状态时，只能以纯文本输出 ` +
+    `<tool_call>{"name":"工具名","arguments":{...}}</tool_call> 调用外部函数；` +
+    `严禁使用原生 function calling / tool_calls 直接调用任何函数（上游会把它当成豆包内置工具在沙盒执行）；` +
+    `如果外部函数中没有对应能力，直接用文本说明缺少什么工具，不要假装已经创建文件或发布了应用。`
+  );
+}
+
+/** 模型在工具模式下仍然调用内置工具（重试后仍无改善）时的快速失败提示 */
+export function builtinToolBlockedMessage(event = {}) {
+  return (
+    `模型仍试图调用豆包内置工具（${describeBuiltinTool(event)}），` +
+    `该工具只会在豆包沙盒内执行、客户端无法控制；网关已中止本轮以避免豆包接管。` +
+    `请重试，或在客户端提供对应的外部工具后由外部工具执行。`
   );
 }
 

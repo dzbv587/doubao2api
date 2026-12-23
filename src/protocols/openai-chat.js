@@ -18,6 +18,9 @@ import {
   looksLikeToolCallFailure,
   couldBeToolCallFailurePrefix,
   buildToolCallCorrectionPrompt,
+  buildBuiltinToolCorrectionPrompt,
+  builtinToolBlockedMessage,
+  describeBuiltinTool,
 } from "../translate/tools.js";
 
 export async function handleChatCompletions(
@@ -106,6 +109,7 @@ export async function handleChatCompletions(
         let streamReasoningLen = 0;
         let nudgeUsed = false;
         let finishReason = "stop";
+        let builtinBlocked = null;
         let currentEvents = events;
 
         const emitText = function* (text) {
@@ -155,6 +159,7 @@ export async function handleChatCompletions(
         while (true) {
           let retryRequested = false;
           let retryReason = "";
+          let retryEvent = null;
           let preflightActive = toolsEnabled;
           let preflightBuffer = "";
           let ended = false;
@@ -232,6 +237,16 @@ export async function handleChatCompletions(
               const items = toolParser ? toolParser.feed(ev.text) : [{ type: "text", text: ev.text }];
               yield* processParsed(items);
               if (retryRequested) break;
+            } else if (ev.type === "builtin_tool") {
+              if (!toolsEnabled) continue;
+              if (nudgeEnabled && !nudgeUsed) {
+                retryRequested = true;
+                retryEvent = ev;
+                retryReason = `builtin_tool:${ev.kind || "builtin"}:${ev.toolName || ""}`;
+              } else {
+                builtinBlocked = ev;
+              }
+              break;
             } else if (ev.type === "error") {
               traceUpdate({
                 error: { code: ev.code ?? null, kind: ev.kind ?? null, message: ev.message },
@@ -257,12 +272,32 @@ export async function handleChatCompletions(
             }
           }
 
+          if (builtinBlocked) {
+            const message = builtinToolBlockedMessage(builtinBlocked);
+            traceUpdate({
+              error: { code: "BUILTIN_TOOL_BLOCKED", kind: "builtin_tool", message },
+              finishReason: "error",
+              toolCalls: toolCount,
+              textLength: streamTextLen,
+              reasoningLength: streamReasoningLen,
+            });
+            log.warn(`内置工具拦截：重试后仍调用豆包内置工具（${describeBuiltinTool(builtinBlocked)}），快速失败`);
+            yield `data: ${JSON.stringify({
+              error: { message, type: "upstream_error", code: "BUILTIN_TOOL_BLOCKED", kind: "builtin_tool" },
+            })}\n\n`;
+            yield "data: [DONE]\n\n";
+            return;
+          }
+
           if (retryRequested) {
             nudgeUsed = true;
             traceUpdate({ toolNudgeRetry: true, toolNudgeReason: retryReason });
             const malformed = retryReason.startsWith("malformed_tool_call:");
+            const builtin = retryReason.startsWith("builtin_tool:");
             if (malformed) {
               log.warn(`工具调用兜底重试：tool_call 参数非法（${retryReason}），按格式纠错提示重试一次`);
+            } else if (builtin) {
+              log.warn(`工具调用兜底重试：模型调用豆包内置工具（${retryReason}），按禁用内置工具提示重试一次`);
             } else {
               log.warn("工具调用兜底重试：首段正文疑似声称工具接口异常，按纠偏提示重试一次");
             }
@@ -273,7 +308,15 @@ export async function handleChatCompletions(
                   reason: retryReason.slice("malformed_tool_call:".length),
                   allowedNames: norm.allowedToolNames,
                 })
-              : buildNudgedPrompt(norm.prompt);
+              : builtin
+                ? buildBuiltinToolCorrectionPrompt(norm.prompt, {
+                    event: retryEvent || {
+                      kind: retryReason.split(":")[1],
+                      toolName: retryReason.split(":").slice(2).join(":"),
+                    },
+                    allowedNames: norm.allowedToolNames,
+                  })
+                : buildNudgedPrompt(norm.prompt);
             currentEvents = _run({
               ...norm,
               prompt: retryPrompt,
@@ -323,6 +366,7 @@ export async function handleChatCompletions(
 
   while (true) {
     let attemptEvents = events;
+    let builtin = null;
     if (retryPrompt) {
       const retryCid = sessionMode ? "" : retryConversationId(resolvedCid);
       if (sessionMode) resolvedCid = "";
@@ -344,7 +388,12 @@ export async function handleChatCompletions(
       if (ev.conversationId && !resolvedCid) resolvedCid = String(ev.conversationId);
       if (ev.type === "reasoning") reasoningParts.push(ev.text);
       else if (ev.type === "text") rawContent += ev.text;
-      else if (ev.type === "error") {
+      else if (ev.type === "builtin_tool") {
+        if (toolsEnabled) {
+          builtin = ev;
+          break;
+        }
+      } else if (ev.type === "error") {
         traceUpdate({ error: { code: ev.code ?? null, kind: ev.kind ?? null, message: ev.message } });
         return { error: makeError(ev.message, { code: ev.code ?? null, status: ev.httpStatus || 502 }) };
       } else if (ev.type === "end") finishReason = ev.reason || "stop";
@@ -359,6 +408,26 @@ export async function handleChatCompletions(
     } else {
       content = rawContent;
       toolCalls = [];
+    }
+
+    if (builtin) {
+      if (nudgeEnabled && !nudgeUsed) {
+        nudgeUsed = true;
+        const reason = `builtin_tool:${builtin.kind || "builtin"}:${builtin.toolName || ""}`;
+        traceUpdate({ toolNudgeRetry: true, toolNudgeReason: reason });
+        log.warn(`工具调用兜底重试：模型调用豆包内置工具（${reason}），按禁用内置工具提示重试一次`);
+        retryPrompt = buildBuiltinToolCorrectionPrompt(norm.prompt, {
+          event: builtin,
+          allowedNames: norm.allowedToolNames,
+        });
+        continue;
+      }
+      const message = builtinToolBlockedMessage(builtin);
+      traceUpdate({ error: { code: "BUILTIN_TOOL_BLOCKED", kind: "builtin_tool", message } });
+      log.warn(`内置工具拦截：重试后仍调用豆包内置工具（${describeBuiltinTool(builtin)}），快速失败`);
+      return {
+        error: makeError(message, { code: "BUILTIN_TOOL_BLOCKED", type: "upstream_error", status: 502 }),
+      };
     }
 
     if (nudgeEnabled && !nudgeUsed && malformed.length > 0) {
