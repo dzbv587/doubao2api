@@ -1,5 +1,4 @@
 // 检查页面 console 错误与异常
-import fs from "node:fs";
 
 const url = process.argv[2] || "http://127.0.0.1:8787/";
 const waitMs = Number(process.argv[3] || 5000);

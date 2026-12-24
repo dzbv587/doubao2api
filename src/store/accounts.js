@@ -382,20 +382,3 @@ export function restoreAccount(id) {
   });
   return restored;
 }
-
-export function updateAccountCookies(id, cookies) {
-  return mutateStore(STORE, init, (state) => {
-    const a = state.accounts.find((x) => x.id === id);
-    if (a) {
-      a.cookies = cookies;
-      a.updatedAt = Date.now();
-    }
-    return state;
-  });
-}
-
-/** 兼容旧版：单账号时直接返回 cookie 数组 */
-export function legacyCookies() {
-  const a = getActiveAccount();
-  return a?.cookies || null;
-}

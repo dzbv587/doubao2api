@@ -19,6 +19,7 @@ import { upstreamFetch, upstreamJson, requireAccount, UpstreamError, classifyUps
 import { inferItemId } from "./models.js";
 import { getAccountCooldown } from "../store/accounts.js";
 import { paceRequest } from "./pacer.js";
+import { createAbortError, sleep } from "../util.js";
 
 const LOCAL_PERMISSIONS = [
   { permission_name: "ACCESS_COARSE_LOCATION", status: 1 },
@@ -29,13 +30,6 @@ const LOCAL_PERMISSIONS = [
 // ---------- 按账号粒度的并发信号量（Per-Account Semaphore） ----------
 
 const accountSemaphores = new Map();
-
-function createAbortError(signal) {
-  if (signal?.reason instanceof Error) return signal.reason;
-  const err = new Error("请求已取消");
-  err.name = "AbortError";
-  return err;
-}
 
 /**
  * 获取指定账号的并发执行槽位。
@@ -102,21 +96,6 @@ export function acquireAccountSlot(accountId, { signal, limit = config.maxConcur
 
 export function computeBackoffMs(attempt) {
   return Math.min(2 ** attempt, 8) * 1000 + Math.random() * 500;
-}
-
-function sleep(ms, signal) {
-  if (signal?.aborted) return Promise.reject(createAbortError(signal));
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(createAbortError(signal));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
 }
 
 // ---------- 请求体构造 ----------

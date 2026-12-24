@@ -1,6 +1,6 @@
 # doubao2api
 
-> **零依赖 Node.js（ESM）多协议 AI 模型网关**：将**豆包工作（DoubaoWork）**内置的豆包模型及 DeepSeek、Kimi、GLM、Qwen 等第三方大模型，统一转换为标准的 **OpenAI** 与 **Anthropic** 接口对外提供服务，并自带网页管理台（用户鉴权、从本机豆包工作客户端读取登录态、多账号调度池与 API Key 配额管理）。
+> **轻量 Node.js（ESM）多协议 AI 模型网关**：将**豆包工作（DoubaoWork）**内置的豆包模型及 DeepSeek、Kimi、GLM、Qwen 等第三方大模型，统一转换为标准的 **OpenAI** 与 **Anthropic** 接口对外提供服务，并自带网页管理台（用户鉴权、从本机豆包工作客户端读取登录态、多账号调度池与 API Key 配额管理）。
 
 ```text
 客户端（Cherry Studio / Claude Code / OpenAI SDK）
@@ -19,9 +19,9 @@ doubao2api（/v1/chat/completions · /v1/responses · /v1/messages）
 很多客户端与开发工具（如 Cherry Studio、ChatBox、LobeChat、Claude Code、OpenAI Agents SDK）仅支持标准 OpenAI 或 Anthropic 协议。`doubao2api` 的作用是：
 
 1. **三套主流协议一站兼容**：一套服务同时暴露 `POST /v1/chat/completions`（OpenAI Chat）、`POST /v1/responses`（OpenAI Responses）、`POST /v1/messages`（Anthropic Messages）与 `GET /v1/models`，均支持流式（SSE）、非流式及 **Tools / Function Calling 协议适配**。
-2. **零第三方依赖**：`package.json` 的 `dependencies` 为 `{}`，仅基于 Node.js（≥ 20）内置模块与原生 `fetch`，无需 `npm install` 即可运行。
+2. **仅一个原生依赖**：除图片缩放/转码使用的 `sharp`（预编译二进制）外，全部基于 Node.js（≥ 20）内置模块与原生 `fetch`；执行 `npm ci --omit=dev` 后即可运行。
 3. **开箱即用的 Web 管理台**：纯静态 SPA 极简浅色界面，提供调用趋势图、从本机豆包工作客户端读取登录态、多账号积分/轮询调度、API Key 每日额度控制、多用户角色权限管理。
-4. **生产可用特性**：单账号并发信号量防风控、账号风控/频控冷却状态机、单账号最小请求间隔+随机抖动、首字超时与中途停滞守卫、流截断检测、工具调用兜底重试、轻量请求轨迹（`GET /api/admin/traces` 与管理台「请求轨迹」页：跨轮 diff、复用命中率、重建原因、可选脱敏抓包预览）、首字前指数退避重试与故障自动切号、实时积分探测、`SSE_REPLY_END` 提前收尾降延迟、三协议 Token 估算与 `stream_options.include_usage`、默认自动清理临时会话（不污染豆包工作历史记录）。
+4. **生产可用特性**：单账号并发信号量防风控、账号风控/频控冷却状态机、单账号最小请求间隔+随机抖动、首字超时与中途停滞守卫、流截断检测、工具调用兜底重试、图片输入（OpenAI `image_url` / Anthropic `image` / Responses `input_image`，sharp 缩放后上传豆包附件）、轻量请求轨迹（`GET /api/admin/traces` 与管理台「请求轨迹」页：跨轮 diff、复用命中率、重建原因、可选脱敏抓包预览）、首字前指数退避重试与故障自动切号、实时积分探测、`SSE_REPLY_END` 提前收尾降延迟、三协议 Token 估算与 `stream_options.include_usage`、默认自动清理临时会话（不污染豆包工作历史记录）。
 
 | 桌面端管理台（API Key 与接入指引） | 移动端自适应视图 |
 |---|---|
@@ -44,10 +44,10 @@ doubao2api（/v1/chat/completions · /v1/responses · /v1/messages）
 
 | `model` / `model_item_key` | 名称 | 推理档位 | 说明 |
 |---|---|---|---|
-| `person-deepseek-v4-1-flash-261017` | DeepSeek V4.1 Flash | 3/4/5/6/7 | 默认模型（工作模式） |
+| `person-kimi-k3-1-pro-highspeed-261111` | Kimi K3.1 Pro 高速 | 3/4/5/6/7 | 默认模型（当前部署白名单内） |
+| `person-kimi-k3-1-pro-261111` | Kimi K3.1 Pro | 3/4/5/6/7 | 第三方模型（当前部署白名单内） |
+| `person-deepseek-v4-1-flash-261017` | DeepSeek V4.1 Flash | 3/4/5/6/7 | 第三方模型（工作模式） |
 | `person-deepseek-v4-pro-ga-260813` | DeepSeek V4 Pro | 3/4/5/6/7 | 第三方模型 |
-| `person-kimi-k3-1-pro-261111` | Kimi K3.1 Pro | 3/4/5/6/7 | 第三方模型 |
-| `person-kimi-k3-1-pro-highspeed-261111` | Kimi K3.1 Pro 高速 | 3/4/5/6/7 | 第三方模型 |
 | `person-kimi-k3-261111` | Kimi K3 | 3/4/5/6/7 | 第三方模型 |
 | `person-kimi-k3-2-flash` | Kimi K3.2 Flash | 3/5/7 | 第三方模型 |
 | `person-glm-5-3-261111` | GLM 5.3 | 3/5/7 | 第三方模型 |
@@ -91,7 +91,8 @@ doubao2api（/v1/chat/completions · /v1/responses · /v1/messages）
 git clone https://github.com/3412941994/doubao2api.git
 cd doubao2api
 
-# 2. 启动服务（无需 npm install，零依赖）
+# 2. 安装依赖（仅 sharp，用于图片缩放）并启动服务
+npm ci --omit=dev
 node src/index.js
 # 如需局域网/公网监听：DOB_HOST=0.0.0.0 DOB_PORT=8787 node src/index.js
 ```
@@ -174,7 +175,7 @@ nginx -t && systemctl reload nginx
 curl http://127.0.0.1:8787/v1/chat/completions \
   -H "Authorization: Bearer sk-dob-YOUR_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model":"person-deepseek-v4-1-flash-261017","messages":[{"role":"user","content":"你好"}],"stream":true,"stream_options":{"include_usage":true}}'
+  -d '{"model":"person-kimi-k3-1-pro-highspeed-261111","messages":[{"role":"user","content":"你好"}],"stream":true,"stream_options":{"include_usage":true}}'
 ```
 
 **Anthropic Messages（Claude Code / SDK）**：
@@ -188,7 +189,7 @@ export ANTHROPIC_AUTH_TOKEN="sk-dob-YOUR_API_KEY"
 curl http://127.0.0.1:8787/v1/responses \
   -H "Authorization: Bearer sk-dob-YOUR_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model":"person-deepseek-v4-1-flash-261017","input":"你好"}'
+  -d '{"model":"person-kimi-k3-1-pro-highspeed-261111","input":"你好"}'
 ```
 
 ---
@@ -217,7 +218,6 @@ curl http://127.0.0.1:8787/v1/responses \
 | `DOB_STALL_TIMEOUT_MS` | `60000` | 已有输出后中途停滞的超时时间（`0` 关闭） |
 | `DOB_TOOL_NUDGE_RETRY` | `true` | 工具调用兜底重试一次：模型首段正文声称工具接口异常/格式错误时抑制并按纠偏提示重试；`<tool_call>` 标签内 JSON 非法时按格式纠错提示重试，仍失败才回退正文；工具模式下检测到豆包内置工具块（`file_operation_block` / `generic_tool_block` / `gui_tool_block` / `file_block` / `link_block`）立即中止并按禁用内置工具提示重试一次，重试后仍调用则快速失败（`BUILTIN_TOOL_BLOCKED`） |
 | `DOB_TOOL_PROMPT_BUDGET_CHARS` | `50000` | 工具定义提示词字符预算：超出后按 full → compact（压缩嵌套描述/去噪声字段）→ minimal（仅参数名+类型+必填）→ namesOnly（仅工具名）降级，始终保留全部工具名；`0` 不限制。参数会按声明的 JSON Schema 做 required/type 轻量校验（无歧义的类型转换自动修正），同一轮回复内重复调用按 name+规范化参数去重 |
-| `DOB_THIRD_PARTY_NORMAL_CHAT` | `true` | 第三方 `person-*` 模型默认走普通对话模式，避开豆包工作自带插件/工具提示干扰本地工具调用；设 `0` 回退工作模式 |
 | `DOB_TRACE_SIZE` | `50` | 内存中保留的最近请求轨迹条数（仅摘要与哈希，默认不含正文与凭据；`0` 关闭） |
 | `DOB_TRACE_PAYLOAD` | `false` | 可选脱敏抓包预览：在轨迹里保留截断+脱敏后的发送/全量 prompt 预览，供管理台「请求轨迹」详情查看 |
 | `DOB_TRACE_PAYLOAD_TTL_MS` | `600000` | 抓包预览保留期（毫秒，`0` 跟随内存缓冲生命周期）；过期后读取轨迹时自动丢弃 |
@@ -260,17 +260,19 @@ doubao2api/
 │   ├── index.js              服务入口、首次初始化与账号保活
 │   ├── server.js             HTTP 路由、鉴权与静态托管
 │   ├── config.js             环境变量与运行配置加载
+│   ├── trace.js              请求轨迹（环形缓冲 / 跨轮 diff / 脱敏预览）
+│   ├── util.js               通用小工具（可取消 sleep、AbortError、Cookie 头拼接）
 │   ├── auth/                 管理台会话、客户端登录态导入、CookieJar
 │   ├── store/                原子 JSON 存储（用户、账号池、API Key、会话复用状态）
-│   ├── protocols/            OpenAI Chat / Responses / Anthropic 协议适配与切号
+│   ├── protocols/            OpenAI Chat / Responses / Anthropic 协议适配（tool-retry.js 统一工具纠偏重试）
 │   ├── upstream/             上游客户端、错误分类、并发信号量、SSE 解析与模型路由
-│   └── translate/            请求拍平与响应/Token 估算构造
+│   └── translate/            请求拍平、响应/Token 估算、工具协议与图片抽取
 ├── public/                   纯原生静态管理台（HTML / CSS / ESM JS）
 ├── cli/dob.js                CLI 自检、模型查看、生 Key 与客户端登录态导入
 ├── deploy/                   systemd 服务单元与 Nginx 反代配置模板
 ├── docs/                     部署指南与界面截图
 ├── test/                     node:test 单元测试套件
-├── Dockerfile                Node 22 Alpine 容器镜像定义
+├── Dockerfile                Node 22（bookworm-slim，glibc）容器镜像定义
 └── docker-compose.yml        Compose 编排配置
 ```
 
@@ -279,10 +281,18 @@ doubao2api/
 ## 文档导航
 
 - 部署运维手册：[docs/DEPLOY.md](docs/DEPLOY.md)
+- 图片输入设计：[docs/image-input-design.md](docs/image-input-design.md)
 
 ---
 
 ## 更新日志
+
+### 2026-12-24（代码重构与清理）
+
+- 抽取 `src/protocols/tool-retry.js`：统一三套协议的工具纠偏重试、内置工具拦截与非流式重试循环，删除各协议中逐份复制的状态机与提示词构造。
+- 抽取 `src/util.js`：统一可取消 sleep、AbortError 构造与 Cookie 请求头拼接。
+- 清理无引用的模块、导出与配置项（`magpie/cookie-import.mjs`、`adminPassword`、`legacyCookies`、`updateAccountCookies`、`todayUsage`、`describeImagesForPlan`、`session.js` 冗余导出、`loadConfigFile` / `saveConfigFile` 等），移除未使用的 import 与过时过程文档。
+- 全量测试 169/169 通过，行为与接口保持不变。
 
 ### 2026-12-07（v0.4.x · 三协议 Tools / Function Calling 适配）
 - **新增通用工具调用适配层**（`src/translate/tools.js`）：

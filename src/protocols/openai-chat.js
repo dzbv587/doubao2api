@@ -9,30 +9,25 @@
  * - 工具调用兜底：模型首段正文若声称工具不可用/格式错误且未输出 tool_call，抑制该段并按纠偏提示重试一次。
  */
 import { config } from "../config.js";
-import { log } from "../logger.js";
 import { normalize, run, resolveReasoningEffort, peekConversationMeta } from "./core.js";
 import { newCompletionId, makeChunk, makeUsageChunk, makeCompletion, makeError, buildUsage, estimateTokens } from "../translate/response.js";
+import { createToolStreamParser, looksLikeToolCallFailure, couldBeToolCallFailurePrefix } from "../translate/tools.js";
 import {
-  createToolStreamParser,
-  parseToolCallsFromText,
-  looksLikeToolCallFailure,
-  couldBeToolCallFailurePrefix,
-  buildToolCallCorrectionPrompt,
-  buildBuiltinToolCorrectionPrompt,
-  builtinToolBlockedMessage,
-  describeBuiltinTool,
-} from "../translate/tools.js";
+  makeTraceUpdate,
+  planToolRetry,
+  startToolRetry,
+  blockBuiltinTool,
+  malformedToolReason,
+  builtinToolReason,
+  runToolAttempts,
+} from "./tool-retry.js";
 
 export async function handleChatCompletions(
   payload,
   { signal, conversationId = "", keepConversation = false, trace = null, sessionKey = "", _run = run } = {},
 ) {
   const { model, messages, stream = false } = payload || {};
-  const traceUpdate = (patch) => {
-    try {
-      trace?.update?.(patch);
-    } catch {}
-  };
+  const traceUpdate = makeTraceUpdate(trace);
 
   if (!Array.isArray(messages) || !messages.length) {
     return { error: makeError("messages 不能为空", { type: "invalid_request_error", status: 400 }) };
@@ -79,18 +74,6 @@ export async function handleChatCompletions(
     toolNames: norm.allowedToolNames,
     reasoningEffort: norm.effort,
   });
-
-  const buildNudgedPrompt = (prompt) => {
-    const names = norm.allowedToolNames?.length ? `（可用工具：${norm.allowedToolNames.join("、")}）` : "";
-    return (
-      `${prompt}\n\n[工具调用纠偏]\n` +
-      `上一条回复错误地声称工具接口不可用或出现格式异常。工具当前完全可用${names}。` +
-      `如果需要工具，请直接输出 <tool_call>{"name":"工具名","arguments":{...}}</tool_call>，` +
-      `不要在正文里解释工具接口、格式错误或声称无法调用工具。`
-    );
-  };
-  const retryConversationId = (resolvedCid) =>
-    keepConversation ? resolvedCid || conversationId || "" : conversationId;
 
   let events = _run({ ...norm, conversationId, keepConversation, signal, sessionKey, trace });
   let resolvedCid = conversationId || "";
@@ -187,7 +170,7 @@ export async function handleChatCompletions(
               } else if (item.type === "malformed_tool_call") {
                 if (nudgeEnabled && !nudgeUsed) {
                   retryRequested = true;
-                  retryReason = `malformed_tool_call:${item.reason || "invalid_json"}${item.detail ? `|${item.detail}` : ""}`;
+                  retryReason = malformedToolReason(item);
                   return;
                 }
                 // 无重试机会时降级：把原标签作为正文回退，避免吞字
@@ -248,7 +231,7 @@ export async function handleChatCompletions(
               if (nudgeEnabled && !nudgeUsed) {
                 retryRequested = true;
                 retryEvent = ev;
-                retryReason = `builtin_tool:${ev.kind || "builtin"}:${ev.toolName || ""}`;
+                retryReason = builtinToolReason(ev);
               } else {
                 builtinBlocked = ev;
               }
@@ -279,15 +262,12 @@ export async function handleChatCompletions(
           }
 
           if (builtinBlocked) {
-            const message = builtinToolBlockedMessage(builtinBlocked);
-            traceUpdate({
-              error: { code: "BUILTIN_TOOL_BLOCKED", kind: "builtin_tool", message },
+            const message = blockBuiltinTool(builtinBlocked, traceUpdate, {
               finishReason: "error",
               toolCalls: toolCount,
               textLength: streamTextLen,
               reasoningLength: streamReasoningLen,
             });
-            log.warn(`内置工具拦截：重试后仍调用豆包内置工具（${describeBuiltinTool(builtinBlocked)}），快速失败`);
             yield `data: ${JSON.stringify({
               error: { message, type: "upstream_error", code: "BUILTIN_TOOL_BLOCKED", kind: "builtin_tool" },
             })}\n\n`;
@@ -297,44 +277,21 @@ export async function handleChatCompletions(
 
           if (retryRequested) {
             nudgeUsed = true;
-            traceUpdate({ toolNudgeRetry: true, toolNudgeReason: retryReason });
-            const malformed = retryReason.startsWith("malformed_tool_call:");
-            const builtin = retryReason.startsWith("builtin_tool:");
-            if (malformed) {
-              log.warn(`工具调用兜底重试：tool_call 参数非法（${retryReason}），按格式纠错提示重试一次`);
-            } else if (builtin) {
-              log.warn(`工具调用兜底重试：模型调用豆包内置工具（${retryReason}），按禁用内置工具提示重试一次`);
-            } else {
-              log.warn("工具调用兜底重试：首段正文疑似声称工具接口异常，按纠偏提示重试一次");
-            }
-            const retryCid = sessionMode ? "" : retryConversationId(resolvedCid);
-            if (sessionMode) resolvedCid = "";
-            const retryPrompt = malformed
-              ? buildToolCallCorrectionPrompt(norm.prompt, {
-                  reason: retryReason.slice("malformed_tool_call:".length),
-                  allowedNames: norm.allowedToolNames,
-            example: norm.toolCallExample,
-                })
-              : builtin
-                ? buildBuiltinToolCorrectionPrompt(norm.prompt, {
-                    event: retryEvent || {
-                      kind: retryReason.split(":")[1],
-                      toolName: retryReason.split(":").slice(2).join(":"),
-                    },
-                    allowedNames: norm.allowedToolNames,
-            example: norm.toolCallExample,
-                  })
-                : buildNudgedPrompt(norm.prompt);
-            currentEvents = _run({
-              ...norm,
-              prompt: retryPrompt,
-              conversationId: retryCid,
-              keepConversation: sessionMode ? true : keepConversation,
+            const prompt = planToolRetry({ norm, reason: retryReason, retryEvent, traceUpdate });
+            const started = startToolRetry({
+              _run,
+              norm,
+              prompt,
+              resolvedCid,
+              keepConversation,
+              conversationId,
+              sessionMode,
               signal,
               sessionKey,
               trace,
-              allowSessionReuse: false,
             });
+            if (started.resetResolvedCid) resolvedCid = "";
+            currentEvents = started.events;
             continue;
           }
 
@@ -364,107 +321,39 @@ export async function handleChatCompletions(
     };
   }
 
-  let rawContent = "";
-  let reasoningParts = [];
-  let finishReason = "stop";
-  let nudgeUsed = false;
-  let retryPrompt = null;
-  let content = "";
-  let toolCalls = [];
-
-  while (true) {
-    let attemptEvents = events;
-    let builtin = null;
-    if (retryPrompt) {
-      const retryCid = sessionMode ? "" : retryConversationId(resolvedCid);
-      if (sessionMode) resolvedCid = "";
-      attemptEvents = _run({
-        ...norm,
-        prompt: retryPrompt,
-        conversationId: retryCid,
-        keepConversation: sessionMode ? true : keepConversation,
-        signal,
-        sessionKey,
-        trace,
-        allowSessionReuse: false,
-      });
-    }
-    rawContent = "";
-    reasoningParts = [];
-    finishReason = "stop";
-    for await (const ev of attemptEvents) {
-      if (ev.conversationId && !resolvedCid) resolvedCid = String(ev.conversationId);
-      if (ev.type === "reasoning") reasoningParts.push(ev.text);
-      else if (ev.type === "text") rawContent += ev.text;
-      else if (ev.type === "builtin_tool") {
-        if (toolsEnabled) {
-          builtin = ev;
-          break;
-        }
-      } else if (ev.type === "error") {
-        traceUpdate({ error: { code: ev.code ?? null, kind: ev.kind ?? null, message: ev.message } });
-        return { error: makeError(ev.message, { code: ev.code ?? null, status: ev.httpStatus || 502 }) };
-      } else if (ev.type === "end") finishReason = ev.reason || "stop";
-    }
-
-    let malformed = [];
-    if (toolsEnabled) {
-      const parsed = parseToolCallsFromText(rawContent, { allowedNames: norm.allowedToolNames, idPrefix: "call", toolSchemas: norm.toolSchemas });
-      content = parsed.text;
-      toolCalls = parsed.toolCalls;
-      malformed = parsed.malformedToolCalls || [];
-    } else {
-      content = rawContent;
-      toolCalls = [];
-    }
-
-    if (builtin) {
-      if (nudgeEnabled && !nudgeUsed) {
-        nudgeUsed = true;
-        const reason = `builtin_tool:${builtin.kind || "builtin"}:${builtin.toolName || ""}`;
-        traceUpdate({ toolNudgeRetry: true, toolNudgeReason: reason });
-        log.warn(`工具调用兜底重试：模型调用豆包内置工具（${reason}），按禁用内置工具提示重试一次`);
-        retryPrompt = buildBuiltinToolCorrectionPrompt(norm.prompt, {
-          event: builtin,
-          allowedNames: norm.allowedToolNames,
-            example: norm.toolCallExample,
-        });
-        continue;
-      }
-      const message = builtinToolBlockedMessage(builtin);
-      traceUpdate({ error: { code: "BUILTIN_TOOL_BLOCKED", kind: "builtin_tool", message } });
-      log.warn(`内置工具拦截：重试后仍调用豆包内置工具（${describeBuiltinTool(builtin)}），快速失败`);
-      return {
-        error: makeError(message, { code: "BUILTIN_TOOL_BLOCKED", type: "upstream_error", status: 502 }),
-      };
-    }
-
-    if (nudgeEnabled && !nudgeUsed && malformed.length > 0) {
-      nudgeUsed = true;
-      const reason = `malformed_tool_call:${malformed[0].reason || "invalid_json"}${malformed[0].detail ? `|${malformed[0].detail}` : ""}`;
-      traceUpdate({ toolNudgeRetry: true, toolNudgeReason: reason });
-      log.warn(`工具调用兜底重试：tool_call 参数非法（${reason}），按格式纠错提示重试一次`);
-      retryPrompt = buildToolCallCorrectionPrompt(norm.prompt, {
-        reason: malformed[0].reason || "invalid_json",
-        detail: malformed[0].detail || "",
-        allowedNames: norm.allowedToolNames,
-            example: norm.toolCallExample,
-      });
-      continue;
-    }
-    if (nudgeEnabled && !nudgeUsed && toolCalls.length === 0 && looksLikeToolCallFailure(content)) {
-      nudgeUsed = true;
-      traceUpdate({ toolNudgeRetry: true, toolNudgeReason: "tool_call_failure_text" });
-      log.warn("工具调用兜底重试：正文疑似声称工具接口异常，按纠偏提示重试一次");
-      retryPrompt = buildNudgedPrompt(norm.prompt);
-      continue;
-    }
-    break;
+  const result = await runToolAttempts({
+    _run,
+    norm,
+    events,
+    resolvedCid,
+    toolsEnabled,
+    nudgeEnabled,
+    sessionMode,
+    keepConversation,
+    conversationId,
+    signal,
+    sessionKey,
+    trace,
+    traceUpdate,
+    idPrefix: "call",
+    checkTextFailure: true,
+    onError: (ev) => traceUpdate({ error: { code: ev.code ?? null, kind: ev.kind ?? null, message: ev.message } }),
+  });
+  if (result.type === "error") {
+    return { error: makeError(result.ev.message, { code: result.ev.code ?? null, status: result.ev.httpStatus || 502 }) };
   }
+  if (result.type === "blocked") {
+    return { error: makeError(result.message, { code: "BUILTIN_TOOL_BLOCKED", type: "upstream_error", status: 502 }) };
+  }
+  resolvedCid = result.resolvedCid;
+  const rawContent = result.rawContent;
+  const content = result.parsed ? result.parsed.text : rawContent;
+  const toolCalls = result.parsed ? result.parsed.toolCalls : [];
+  const nudgeUsed = result.nudgeUsed;
 
-  const reasoningContent = reasoningParts.join("\n");
+  const reasoningContent = result.reasoningContent;
   const usage = buildUsage(norm.prompt, rawContent + reasoningContent);
-  const finalReason = toolCalls.length > 0 ? "tool_calls" : finishReason;
+  const finalReason = toolCalls.length > 0 ? "tool_calls" : result.finishReason;
   traceUpdate({
     finishReason: finalReason,
     toolCalls: toolCalls.length,

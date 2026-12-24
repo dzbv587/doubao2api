@@ -98,10 +98,3 @@ export function recordUsage(id) {
   });
   return { over };
 }
-
-export function todayUsage(id) {
-  const today = todayKey();
-  const { keys } = readStore(STORE, init);
-  const k = keys.find((x) => x.id === id);
-  return k?.dayUsage?.[today] || 0;
-}

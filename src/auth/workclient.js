@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { importDesktop } from "./magpie/desktop.mjs";
 import { buildQuery } from "../upstream/params.js";
+import { cookieHeader } from "../util.js";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36";
@@ -32,10 +33,6 @@ export function workUserDataDirCandidates() {
   }
   const config = process.env.XDG_CONFIG_HOME || join(home, ".config");
   return [join(config, "DoubaoWork"), join(config, "Doubao")];
-}
-
-function cookieHeader(cookies) {
-  return (cookies || []).map((c) => `${c.name}=${c.value}`).join("; ");
 }
 
 function cookieValue(cookies, name) {

@@ -13,17 +13,11 @@ import { createHash } from "node:crypto";
 import { config } from "../config.js";
 import { readStore, writeStore } from "./db.js";
 import { contentToText } from "../translate/request.js";
+import { createAbortError } from "../util.js";
 
 const STORE_NAME = "conversations";
 const MAX_KEY_LEN = 128;
 const sha256 = (text) => createHash("sha256").update(String(text)).digest("hex");
-
-function createAbortError(signal) {
-  if (signal?.reason instanceof Error) return signal.reason;
-  const err = new Error("请求已取消");
-  err.name = "AbortError";
-  return err;
-}
 
 function readMap() {
   const raw = readStore(STORE_NAME, {});

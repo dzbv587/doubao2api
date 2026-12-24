@@ -144,16 +144,11 @@ function imagesFromContent(content) {
 }
 
 /** 图片来源的稳定描述，用于会话复用哈希（不下载/不解码） */
-export function describeSource(source) {
+function describeSource(source) {
   if (!source) return "";
   if (source.kind === "url") return `url:${source.url}`;
   const h = createHash("sha256").update(String(source.data || "")).digest("hex");
   return `data:${source.mediaType}:${h}`;
-}
-
-export function describeImagesForPlan(images) {
-  if (!Array.isArray(images) || !images.length) return "";
-  return images.map((i) => describeSource(i.source)).join("|");
 }
 
 /**

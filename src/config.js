@@ -41,9 +41,6 @@ const cfg = {
   host: process.env.DOB_HOST || fileCfg.host || "127.0.0.1",
   port: Number(process.env.DOB_PORT || fileCfg.port || 8787),
 
-  // 管理台口令（首次启动自动生成并写回 data/config.json）
-  adminPassword: process.env.DOB_ADMIN_PASSWORD || fileCfg.adminPassword || null,
-
   // 上游
   baseUrl: process.env.DOB_BASE_URL || fileCfg.baseUrl || "https://www.doubao.com",
   botId: process.env.DOB_BOT_ID || fileCfg.botId || "7338286299411103781",
@@ -155,8 +152,6 @@ export const PATHS = {
   settings: path.join(DATA_DIR, "settings.json"),
   modelsCache: path.join(DATA_DIR, "models.cache.json"),
   config: path.join(DATA_DIR, "config.json"),
-  legacyCookies: path.join(DATA_DIR, "cookies.json"),
-  legacyIdentity: path.join(DATA_DIR, "identity.json"),
 };
 
 export function loadModelCache() {
@@ -170,18 +165,6 @@ export function saveModelCache(models) {
 
 export function ensureDataDir() {
   ensureDir(DATA_DIR);
-}
-
-export function loadConfigFile() {
-  return readJson(PATHS.config, {}) || {};
-}
-
-export function saveConfigFile(patch) {
-  ensureDir(DATA_DIR);
-  const cur = loadConfigFile();
-  const next = { ...cur, ...patch };
-  fs.writeFileSync(PATHS.config, JSON.stringify(next, null, 2));
-  return next;
 }
 
 export const config = cfg;
