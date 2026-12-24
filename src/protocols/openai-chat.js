@@ -53,7 +53,13 @@ export async function handleChatCompletions(
     });
   } catch (e) {
     traceUpdate({ status: "error", error: e.message });
-    return { error: makeError(e.message, { type: "invalid_request_error", status: 400 }) };
+    return {
+      error: makeError(e.message, {
+        type: "invalid_request_error",
+        code: e.code || null,
+        status: e.httpStatus || 400,
+      }),
+    };
   }
 
   const id = newCompletionId();

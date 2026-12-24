@@ -1,8 +1,11 @@
-FROM node:22-alpine
+FROM node:22-bookworm-slim
 
 WORKDIR /app
 
-COPY package.json ./
+# sharp 使用预编译原生二进制；glibc 基础镜像（bookworm-slim）比 alpine(musl) 更稳
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+
 COPY src ./src
 COPY public ./public
 COPY cli ./cli

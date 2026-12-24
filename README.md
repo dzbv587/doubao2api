@@ -224,6 +224,13 @@ curl http://127.0.0.1:8787/v1/responses \
 | `DOB_SESSION_REUSE` | `false` | 会话增量复用：同会话后续轮只发新增 user/tool 消息（需客户端稳定携带会话标识；默认关闭，验证后再开） |
 | `DOB_SESSION_TTL_MS` | `1800000` | 会话复用记录空闲过期时长（毫秒，`0` 关闭过期）；过期后下一轮全量重建并删旧上游会话 |
 | `DOB_SESSION_MAX` | `20` | 最多保留的会话复用记录条数，超出后淘汰最久未用的会话并清理其上游会话 |
+| `DOB_IMAGE_INPUT` | `false` | 图片输入开关：开启后支持 OpenAI Chat `image_url`、Anthropic `image` 块、Responses `input_image`（http(s) URL 或 data URL）；关闭时图片仍退化为 `[图片]` 文本，不产生上传请求 |
+| `DOB_IMAGE_MAX_COUNT` | `8` | 单次请求最多图片张数；仅附加最后一条 user 消息中的图片，历史图片保留 `[图片]` 占位 |
+| `DOB_IMAGE_MAX_BYTES` | `20971520` | 单张原始输入字节上限（20MB），超限返回 `IMAGE_TOO_LARGE` |
+| `DOB_IMAGE_MAX_EDGE` | `1568` | sharp 缩放后最长边像素（小图不放大，EXIF 方向自动纠正） |
+| `DOB_IMAGE_TARGET_BYTES` | `1258291` | 缩放/重编码后的目标体积上限（约 1.2MB），透明 PNG 保留透明，其余转 JPEG |
+| `DOB_IMAGE_FETCH_TIMEOUT_MS` | `15000` | 拉取远程图片超时（仅允许 http/https，拒绝内网与回环地址） |
+| `DOB_IMAGE_CACHE_MAX` | `32` | 图片 URI 缓存条数（按账号 + 归一化内容哈希，30 分钟过期） |
 | `DOB_TIMEOUT_MS` | `300000` | 单次上游请求超时（毫秒） |
 | `DOB_KEEPALIVE_MS` | `1800000` | 豆包登录态保活探测间隔（毫秒，`0` 关闭） |
 | `DOB_LOG_LEVEL` | `info` | 日志级别：`debug` / `info` / `warn` / `error` |

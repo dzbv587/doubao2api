@@ -139,19 +139,27 @@ export function messagesToPrompt(messages, { toolsPrompt = "" } = {}) {
  * - 其余哈希对应非 assistant 的输入消息（user/tool/...），assistant 回复由上游自行保留，不参与哈希
  * @returns {{ systemHash: string, inputs: Array<{role:string,isToolResult:boolean,text:string,hash:string}>, hashes: string[] }}
  */
-export function buildPromptPlan(messages, { toolsPrompt = "" } = {}) {
+export function buildPromptPlan(messages, { toolsPrompt = "", imageKeys = null } = {}) {
   if (!Array.isArray(messages) || messages.length === 0) throw new Error("messages 不能为空");
   const system = buildSystemBlock(messages, toolsPrompt);
-  const rest = messages.filter((m) => !isSystemMessage(m));
+  const rest = messages
+    .map((m, index) => ({ m, index }))
+    .filter(({ m }) => !isSystemMessage(m));
   if (rest.length === 0) throw new Error("messages 里没有用户消息");
 
   const inputs = [];
-  for (const m of rest) {
+  for (const { m, index } of rest) {
     if (m?.role === "assistant") continue;
     const isToolResult = isToolResultMsg(m);
     const text = isToolResult ? formatToolResult(m) : formatMessageBody(m);
     const role = isToolResult ? "tool" : String(m?.role || "user");
-    inputs.push({ role, isToolResult, text, hash: sha256(`${role}\0${text}`) });
+    const imgKey = imageKeys && typeof imageKeys.get === "function" ? imageKeys.get(index) : "";
+    inputs.push({
+      role,
+      isToolResult,
+      text,
+      hash: sha256(`${role}\0${text}${imgKey ? `\0img:${imgKey}` : ""}`),
+    });
   }
   const systemHash = sha256(`system\0${system}`);
   return { systemHash, inputs, hashes: [systemHash, ...inputs.map((i) => i.hash)] };

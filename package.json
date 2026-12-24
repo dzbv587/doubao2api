@@ -28,5 +28,7 @@
     "llm"
   ],
   "license": "MIT",
-  "dependencies": {}
+  "dependencies": {
+    "sharp": "^0.35.6"
+  }
 }

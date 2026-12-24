@@ -133,6 +133,17 @@ const cfg = {
   // 最多保留的会话数量（超出后淘汰最久未用的会话）
   sessionMax: parseIntOpt(process.env.DOB_SESSION_MAX, fileCfg.sessionMax, 20, { min: 1 }),
 
+  // 图片输入（默认关闭：关闭时图片仍退化为 "[图片]" 文本占位，不产生任何上传/额外请求）
+  imageInput: parseBool(process.env.DOB_IMAGE_INPUT, fileCfg.imageInput ?? false),
+  imageMaxCount: parseIntOpt(process.env.DOB_IMAGE_MAX_COUNT, fileCfg.imageMaxCount, 8, { min: 1 }),
+  // 单张原始输入字节上限（data URL 解码后 / 远程 URL 拉取后），默认 20MB
+  imageMaxBytes: parseIntOpt(process.env.DOB_IMAGE_MAX_BYTES, fileCfg.imageMaxBytes, 20 * 1024 * 1024, { min: 1 }),
+  // 缩放后最长边（像素）与目标体积上限（默认 1568px / 约 1.2MB）
+  imageMaxEdge: parseIntOpt(process.env.DOB_IMAGE_MAX_EDGE, fileCfg.imageMaxEdge, 1568, { min: 16 }),
+  imageTargetBytes: parseIntOpt(process.env.DOB_IMAGE_TARGET_BYTES, fileCfg.imageTargetBytes, 1258291, { min: 1024 }),
+  imageFetchTimeoutMs: parseIntOpt(process.env.DOB_IMAGE_FETCH_TIMEOUT_MS, fileCfg.imageFetchTimeoutMs, 15000, { min: 1 }),
+  imageCacheMax: parseIntOpt(process.env.DOB_IMAGE_CACHE_MAX, fileCfg.imageCacheMax, 32, { min: 1 }),
+
   logLevel: process.env.DOB_LOG_LEVEL || fileCfg.logLevel || "info",
 
   dataDir: DATA_DIR,
