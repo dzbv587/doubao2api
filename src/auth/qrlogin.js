@@ -10,7 +10,6 @@
  *      → new / scanned / confirmed(带 redirect_url) / expired / refused
  *   4. 手机豆包 App 确认后，跟随 redirect_url 获取 sessionid 等登录 cookie
  */
-import { randomUUID } from "node:crypto";
 import { CookieJar } from "./cookiejar.js";
 
 const WWW_BASE = "https://www.doubao.com";

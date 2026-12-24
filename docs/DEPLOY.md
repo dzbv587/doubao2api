@@ -1,12 +1,12 @@
 # doubao2api 服务器部署指南
 
-本部署包为**纯净生产版本**，**不包含任何本地运行期数据（`data/`）与个人凭证**，零第三方依赖，无需执行 `npm install`，解压即可运行。
+本部署包为**纯净生产版本**，**不包含任何本地运行期数据（`data/`）与个人凭证**。运行时仅有一个第三方依赖 `sharp`（用于图片输入缩放/转码，提供预编译二进制），首次启动前需执行 `npm ci --omit=dev` 安装依赖（Docker 方式已在镜像构建阶段自动完成）。
 
 ---
 
 ## 1. 环境要求
 
-- **操作系统**：Linux（Ubuntu / Debian / CentOS / Alpine 等）或 Windows Server
+- **操作系统**：Linux（Ubuntu / Debian 等带 glibc 的发行版，或自带 `libc6-compat` 的 Alpine）或 Windows Server
 - **运行环境**（二选一）：
   - **直接运行**：Node.js **>= 20**（推荐 **Node.js 22 LTS**）
   - **容器运行**：Docker + Docker Compose
@@ -40,6 +40,8 @@ cd /opt/doubao2api
 #### Windows 服务器（`.zip`）
 直接解压 `doubao2api-v0.4.0-deploy.zip` 到任意目录（例如 `C:\Services\doubao2api`）。
 
+> 以上两种打包方式解压后，都需要在项目目录执行 `npm ci --omit=dev` 安装依赖（`sharp`）。若服务器离线，请在打包时把已安装好的 `node_modules` 一并带入。
+
 ---
 
 ## 3. 启动服务（三种方式任选其一）
@@ -60,10 +62,11 @@ docker compose logs -f
 
 ### 方式 B：Linux `systemd` 常驻托管（最轻量）
 
-1. 确认服务器已安装 Node.js >= 20：
+1. 确认服务器已安装 Node.js >= 20，并安装依赖：
    ```bash
    node -v
    which node   # 如不是 /usr/bin/node，请修改 service 文件中的 ExecStart 路径
+   cd /opt/doubao2api && npm ci --omit=dev
    ```
 2. 安装并启动服务：
    ```bash
@@ -87,6 +90,9 @@ docker compose logs -f
 ### 方式 C：直接命令行运行（快速测试 / Windows 服务器）
 
 ```bash
+# 首次需先安装依赖
+npm ci --omit=dev
+
 # Linux / macOS
 DOB_HOST=0.0.0.0 DOB_PORT=8787 node src/index.js
 ```

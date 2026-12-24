@@ -15,6 +15,7 @@ import { buildQuery } from "./params.js";
 import { UpstreamError } from "./client.js";
 import { normalizeImage } from "./image.js";
 import { ImageError, sniffImage, decodeBase64Image } from "../translate/media.js";
+import { cookieHeader } from "../util.js";
 
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 
@@ -175,7 +176,7 @@ export async function loadImageBytes(source, opts = {}) {
 const UPLOAD_TIMEOUT_MS = 60000;
 
 function uploadHeaders(account) {
-  const cookie = (account.cookies || []).map((c) => `${c.name}=${c.value}`).join("; ");
+  const cookie = cookieHeader(account.cookies);
   const csrf =
     (account.cookies || []).find((c) => c.name === "passport_csrf_token")?.value ||
     (account.cookies || []).find((c) => c.name === "passport_csrf_token_default")?.value ||

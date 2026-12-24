@@ -7,6 +7,7 @@ import { config } from "../config.js";
 import { getActiveAccount, setAccountCredits, markAccountFailure } from "../store/accounts.js";
 import { buildQuery, buildCompletionQuery, CLIENT_VERSIONS } from "./params.js";
 import { log } from "../logger.js";
+import { cookieHeader } from "../util.js";
 
 const CLIENT_ORIGIN = "https://www.doubao.com";
 const FALLBACK_UA =
@@ -30,7 +31,7 @@ export function completionUserAgent(identity) {
  * - 其它接口：保持原有探测/清理请求的形状，避免影响已验证通过的调用
  */
 export function buildUpstreamHeaders(acc, path, extraHeaders = {}) {
-  const cookie = (acc.cookies || []).map((c) => `${c.name}=${c.value}`).join("; ");
+  const cookie = cookieHeader(acc.cookies);
   if (isCompletionPath(path)) {
     return {
       "User-Agent": completionUserAgent(acc.identity),
@@ -159,10 +160,6 @@ export class UpstreamError extends Error {
       httpStatus: this.httpStatus,
     });
   }
-}
-
-function cookieHeader(cookies) {
-  return (cookies || []).map((c) => `${c.name}=${c.value}`).join("; ");
 }
 
 export function getMsToken(cookies) {

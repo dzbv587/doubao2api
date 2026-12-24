@@ -6,32 +6,12 @@
  * 连续高速请求上游而被判定为脚本。minRequestIntervalMs <= 0 时完全关闭（测试用）。
  */
 import { config } from "../config.js";
+import { sleep } from "../util.js";
 
 const nextAllowedAt = new Map();
 
 export function resetPacer() {
   nextAllowedAt.clear();
-}
-
-function sleepWithSignal(ms, signal) {
-  if (signal?.aborted) {
-    const err = new Error("请求已取消");
-    err.name = "AbortError";
-    return Promise.reject(err);
-  }
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      const err = new Error("请求已取消");
-      err.name = "AbortError";
-      reject(err);
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
 }
 
 /**
@@ -57,5 +37,5 @@ export async function paceRequest(
   const reservedAt = prev ? Math.max(nowMs, prev + base + jitter) : nowMs;
   nextAllowedAt.set(key, reservedAt);
   const wait = reservedAt - nowMs;
-  if (wait > 0) await sleepWithSignal(wait, signal);
+  if (wait > 0) await sleep(wait, signal);
 }

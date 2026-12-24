@@ -38,7 +38,7 @@ function publicUser(u) {
   };
 }
 
-export function getSession(token) {
+function getSession(token) {
   if (!token) return null;
   const s = sessions.get(token);
   if (!s) return null;
@@ -47,10 +47,6 @@ export function getSession(token) {
     return null;
   }
   return s;
-}
-
-export function verifySession(token) {
-  return !!getSession(token);
 }
 
 export function logout(token) {
@@ -84,11 +80,6 @@ export function currentUser(req) {
     return null;
   }
   return { ...publicUser(u), session: sess };
-}
-
-export function requireAdmin(req) {
-  const u = currentUser(req);
-  return u && u.role === "admin" ? u : null;
 }
 
 export { SESSION_TTL };

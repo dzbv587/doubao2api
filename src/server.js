@@ -32,14 +32,13 @@ import {
   upsertAccount,
   setAccountEnabled,
 } from "./store/accounts.js";
-import { listUsers, createUser, deleteUser, setPassword, setRole, findById, countAdmins } from "./store/users.js";
+import { listUsers, createUser, deleteUser, setPassword, setRole } from "./store/users.js";
 import { createQrSession, pollQrSession, fetchUserInfo } from "./auth/qrlogin.js";
 import { importWorkClient } from "./auth/workclient.js";
 import {
   login as doLogin,
   logout as doLogout,
   currentUser,
-  requireAdmin,
   tokenFromRequest,
   revokeUserSessions,
   SESSION_TTL,
