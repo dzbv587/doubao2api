@@ -19,3 +19,6 @@ docs/DESIGN.md
 docs/DEVELOPMENT.md
 docs/ROADMAP.md
 CHANGELOG.md
+
+# 本地工作记录与临时脚本（仅保留本地）
+.workbuddy/
